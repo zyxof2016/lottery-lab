@@ -1,13 +1,13 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import {
-  BarChart3, Calculator, ChevronDown, Clipboard, ExternalLink, FileText, History,
-  Info, Layers3, LockKeyhole, Radar, ScanLine, Search, Sparkles, WalletCards,
+  BarChart3, Calculator, ChevronDown, Clipboard, ExternalLink, FileText,
+  Info, LockKeyhole, Radar, Search, Sparkles, WalletCards,
 } from 'lucide-react'
 import type { PlanPurchase } from './ledger-entry'
 import { PlanSizing } from './plan-sizing'
 import {
   Balls, dateLabel, Empty, formatDate, frequencies, fullTime, formOptions, FormSelect, GameMark, games, GameTabs,
-  money, pad, PanelHeading, PlaySelect, roleLabels, roles, Status, StructureSummary, timeLabel, uniqueCount, useRemote, type TrendZone,
+  money, pad, PanelHeading, PlaySelect, roleLabels, roles, Status, StructureSummary, timeLabel, uniqueCount, useRemote,
 } from './shared'
 import type { Draw, Form, Game, GameOverview, Overview, Page, Plan, PlanResult, Preview, Role } from './types'
 
@@ -245,35 +245,5 @@ export function DrawsPage({ game, overview, version, navigate }: Common & { over
         {visible < rows.length && <div className="panel-tail"><button type="button" className="secondary" onClick={() => setVisible(value => value + 12)}>加载更多（剩余 {rows.length - visible} 期）</button></div>}
       </div> : <Empty title={search ? '没有匹配的期次' : '暂无开奖数据'} loading={resource.loading} error={resource.error} />}
     </section>
-  </>
-}
-
-export function TrendsPage({ game, version, navigate }: Common) {
-  const [window, setWindow] = useState(30)
-  const [zone, setZone] = useState<TrendZone>(games[game].zones[0][0])
-  const [metric, setMetric] = useState<'hits' | 'gap'>('hits')
-  const rows = useRemote<Draw[]>('/api/draws?game=' + game + '&limit=' + window, version)
-  const data = useMemo(() => frequencies(rows.data || [], game, zone), [rows.data, game, zone])
-  const max = Math.max(1, ...data.map(row => row[metric]))
-  const zones = games[game].zones
-  return <>
-    <PageIntro title="号码走势" description="查看不同区间的历史出现次数和当前遗漏。" game={game} navigate={navigate} page="trends" />
-    <div className="panel control-strip">
-      <label><span>样本区间</span><select aria-label="样本区间" value={window} onChange={event => setWindow(Number(event.target.value))}>{[15, 30, 60, 120].map(n => <option key={n} value={n}>近 {n} 期</option>)}</select></label>
-      <label><span>号码范围</span><select aria-label="号码范围" value={zone} onChange={event => setZone(event.target.value as typeof zone)}>{zones.map(([id, name]) => <option value={id} key={id}>{name}</option>)}</select></label>
-      <div><span>指标</span><div className="segmented"><button type="button" aria-pressed={metric === 'hits'} className={metric === 'hits' ? 'active' : ''} onClick={() => setMetric('hits')}>出现次数</button><button type="button" aria-pressed={metric === 'gap'} className={metric === 'gap' ? 'active' : ''} onClick={() => setMetric('gap')}>当前遗漏</button></div></div>
-    </div>
-    <section className="panel trend-full">
-      <PanelHeading title={metric === 'hits' ? '号码出现次数' : '号码当前遗漏'} meta={rows.data?.length ? '实际样本 ' + rows.data.length + ' 期 · 截至第 ' + rows.data[0].issue + ' 期' : undefined}
-        action={<span className="feature-icon"><Layers3 size={18} /></span>} />
-      {rows.data?.length ? <>
-        <div className="frequency-grid">{data.map(row => <div className="frequency-cell" key={row.number} title={row.hits === 0 ? '样本期间未出现' : undefined}>
-          <span>{pad(row.number, game)}</span><strong>{metric === 'gap' && row.hits === 0 ? '≥' : ''}{row[metric]}</strong>
-          <i aria-hidden="true"><b style={{ width: (row[metric] / max * 100) + '%' }} /></i>
-        </div>)}</div>
-        <div className="hint"><ScanLine size={16} />遗漏从最新往期开奖计数。样本内从未出现的号码标记为「≥样本期数」。</div>
-      </> : <Empty title="暂无号码走势" loading={rows.loading} error={rows.error} />}
-    </section>
-    <div className="page-links"><button type="button" className="text-button" onClick={() => navigate('draws', game)}><History size={16} />核对历史开奖</button></div>
   </>
 }

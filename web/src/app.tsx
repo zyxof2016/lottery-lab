@@ -4,8 +4,9 @@ import {
   ListChecks, Menu, RefreshCw, Sparkles, WalletCards, Wifi, X,
 } from 'lucide-react'
 import { api, GameMark, games, timeLabel } from './shared'
-import { Dashboard, DrawsPage, PlanPage, TrendsPage } from './pages'
+import { Dashboard, DrawsPage, PlanPage } from './pages'
 import { CalculatorPage } from './calculator'
+import { TrendsPage } from './trends'
 import { PlanPurchaseDialog, type PlanPurchase } from './ledger-entry'
 import { useLedger } from './ledger-store'
 import { LedgerPage } from './ledger'

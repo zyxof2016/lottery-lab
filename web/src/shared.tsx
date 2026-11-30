@@ -144,16 +144,22 @@ export function uniqueCount(tickets: Ticket[], key: 'main' | 'extra') {
   return new Set(tickets.flatMap(ticket => ticket[key])).size
 }
 
-export function frequencies(history: Draw[], game: Game, zone: TrendZone) {
+export function trendRange(game: Game, zone: TrendZone) {
   const count = zone === 'extra' ? games[game].extraCount || 0 : games[game].mainCount
   const offset = zone.startsWith('p') || (game === 'qxc' && zone === 'extra') ? 0 : 1
-  return Array.from({ length: count }, (_, index) => {
-    const number = index + offset
-    const hits = history.map(draw => {
-      if (zone === 'main' || zone === 'extra') return draw[zone].includes(number)
-      if (zone === 'special') return draw.special === number
-      return draw.main[Number(zone[1])] === number
-    })
+  return Array.from({ length: count }, (_, index) => index + offset)
+}
+
+export function trendNumbers(draw: Draw, zone: TrendZone) {
+  if (zone === 'main' || zone === 'extra') return draw[zone]
+  if (zone === 'special') return draw.special == null ? [] : [draw.special]
+  return [draw.main[Number(zone[1])]]
+}
+
+export function frequencies(history: Draw[], game: Game, zone: TrendZone) {
+  const results = history.map(draw => trendNumbers(draw, zone))
+  return trendRange(game, zone).map(number => {
+    const hits = results.map(values => values.includes(number))
     const first = hits.indexOf(true)
     return { number, hits: hits.filter(Boolean).length, gap: first < 0 ? hits.length : first }
   })
