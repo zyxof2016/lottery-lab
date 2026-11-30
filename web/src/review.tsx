@@ -1,0 +1,124 @@
+import { useState } from 'react'
+import { Archive, BarChart3, Download, FlaskConical, Info, LockKeyhole, ScanSearch } from 'lucide-react'
+import { PageIntro, TicketRows, type Navigate } from './pages'
+import { Balls, dateLabel, Empty, fullTime, games, money, PanelHeading, roleLabels, roles, Status, useRemote } from './shared'
+import type { ArchiveDetail, ArchiveRow, Comparison, Game, GameOverview, Role } from './types'
+
+type Props = { game: Game; overview?: GameOverview; version: string; navigate: Navigate }
+
+export function ArchivesPage({ game, overview, version, issue, navigate, notice }: Props & { issue?: string; notice: (text: string) => void }) {
+  const rows = useRemote<ArchiveRow[]>('/api/archives?game=' + game, version)
+  const selected = issue || rows.data?.[0]?.issue
+  const record = useRemote<ArchiveDetail>(selected ? '/api/archives/' + game + '/' + selected : null, version)
+  const [play, setPlay] = useState(games[game].defaultPlay)
+  const [role, setRole] = useState<Role>('primary')
+  const detail = record.data
+  const capture = detail?.archive.capture
+  const plan = capture?.plans.find(item => item.play === play && item.role === role)
+  const result = detail?.results.find(item => item.play === play && item.role === role)
+
+  function download() {
+    if (!detail) return
+    const file = new Blob([JSON.stringify(detail, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(file)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = game + '-' + selected + '-archive.json'
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    notice('档案已导出。')
+  }
+
+  return <>
+    <PageIntro title="留档记录" description="查看开奖前冻结的原方案、逐注结算与漏选依据。" game={game} navigate={navigate} page="archives" />
+    {selected ? <div className="archive-layout">
+      <section className="panel archive-list">
+        <PanelHeading title="期次" meta={(rows.data?.length || 0) + ' 份档案'} action={<span className="feature-icon neutral"><Archive size={18} /></span>} />
+        <div>{rows.data?.map(row => <button type="button" key={row.issue} className={selected === row.issue ? 'selected' : ''} aria-pressed={selected === row.issue} onClick={() => navigate('archives', game, row.issue)}>
+          <span><strong>第 {row.issue} 期</strong><small>{dateLabel(row.date)} · {row.settled ? '已结算' : row.excluded ? '已排除' : row.revision ? '待奖额公布' : '等待开奖'}</small></span>
+        </button>)}</div>
+      </section>
+      {detail && capture && plan ? <div className="archive-detail">
+        <section className="panel full-plan">
+          <PanelHeading title={'第 ' + capture.issue.issue + ' 期'} meta={'冻结于 ' + fullTime(capture.frozenAt) + ' · 第 ' + capture.inputIssue + ' 期数据截止'}
+            action={<button type="button" className="secondary" onClick={download}><Download size={16} />导出档案</button>} />
+          <div className="archive-setting">
+            <label><span>玩法</span><select value={play} aria-label="档案玩法" onChange={event => setPlay(event.target.value)}>{
+              [...new Set(capture.plans.map(item => item.play))].map(value => <option value={value} key={value}>{overview?.plays.find(item => item.id === value)?.label || value}</option>)
+            }</select></label>
+            <label><span>策略</span><select value={role} aria-label="档案策略" onChange={event => setRole(event.target.value as Role)}>{roles.map(value => <option key={value} value={value}>{roleLabels[value]}</option>)}</select></label>
+            <Status type={!result ? (detail.draw ? 'excluded' : 'frozen') : result.prize != null ? 'settled' : 'prizes'} />
+          </div>
+          {detail.draw && <div className="archive-draw"><div><small>开奖号码 · 修订 {detail.draw.revision}</small><Balls game={game} ticket={detail.draw} /></div><a className="text-button" href={detail.draw.source} target="_blank" rel="noreferrer">官方公告 </a></div>}
+          <div className="plan-summary">
+            <span className="feature-icon"><LockKeyhole size={19} /></span><div><strong>{plan.name}</strong><span>{plan.reasons[0]}</span></div>
+            <div className="plan-cost"><strong>{money(result ? result.prize : plan.cost)}</strong><span>{result ? '模拟奖金' : '模拟成本'}</span></div>
+          </div>
+          <TicketRows game={game} plan={plan} result={result} winning={detail.draw} />
+          <div className="hint hash"><LockKeyhole size={14} />档案摘要 <code>{detail.archive.digest}</code></div>
+        </section>
+        <section className="panel diagnose">
+          <PanelHeading title="命中与漏选" meta={result ? '按冻结时的候选和实际票组解释' : '同步本期开奖后生成'} action={<span className="feature-icon"><ScanSearch size={19} /></span>} />
+          {result ? <><div className="stats-strip"><div><span>见奖</span><strong>{result.wins} 注</strong></div><div><span>最佳单注主区</span><strong>{result.bestMain} 个</strong></div><div><span>模拟净额</span><strong>{result.prize == null ? '待公布' : money(result.prize - result.cost)}</strong></div></div>
+            {result.diagnoses.length ? <ul className="diagnosis-list">{result.diagnoses.map((value, index) => <li key={index}><strong>{value.stage}</strong><span>{value.detail}</span></li>)}</ul>
+            : <div className="hint">该方案覆盖了本期对应的目标号码。</div>}</> : <Empty title={detail.draw ? "档案已排除" : "等待开奖"}>{detail.draw && "官方开奖日期对应的截止时间早于档案冻结时间。"}</Empty>}
+        </section>
+      </div> : <section className="panel"><Empty title="暂无期次档案" loading={record.loading} error={record.error} /></section>}
+    </div> : <section className="panel">
+      <Empty title="还没有冻结档案" loading={rows.loading} error={rows.error}>
+        {overview?.next ? '第 ' + overview.next.issue + ' 期计划于 ' + fullTime(overview.next.freezeAt) + ' 自动留档。' : '同步官方开奖后会安排下一期。'}
+      </Empty>
+      <div className="panel-tail centered"><button type="button" className="secondary" onClick={() => navigate('plan', game)}>查看本期方案</button></div>
+    </section>}
+  </>
+}
+
+export function ReviewPage({ game, overview, version, navigate }: Props) {
+  const [play, setPlay] = useState(games[game].defaultPlay)
+  const [historical, setHistorical] = useState(false)
+  const [limit, setLimit] = useState(20)
+  const comparison = useRemote<Comparison>('/api/compare?game=' + game + '&play=' + play + '&historical=' + historical + '&limit=' + limit, version)
+  const result = comparison.data
+
+  return <>
+    <PageIntro title="策略复盘" description="在共同期次、同玩法和同注数下比较主策略、实验策略和随机对照。" game={game} navigate={navigate} page="review" />
+    <div className="panel control-strip">
+      <div><span>复盘类型</span><div className="segmented">
+        <button type="button" aria-pressed={!historical} className={historical ? '' : 'active'} onClick={() => setHistorical(false)}>留档实绩</button>
+        <button type="button" aria-pressed={historical} className={historical ? 'active' : ''} onClick={() => setHistorical(true)}>历史回放</button>
+      </div></div>
+      <label><span>玩法</span><select value={play} aria-label="复盘玩法" onChange={event => setPlay(event.target.value)}>{overview?.plays.map(row => <option value={row.id} key={row.id}>{row.label}</option>) || <option value={play}>当前玩法</option>}</select></label>
+      <label><span>期次范围</span><select aria-label="期次范围" value={limit} onChange={event => setLimit(Number(event.target.value))}>{[10, 20, 40].map(n => <option value={n} key={n}>最近 {n} 期</option>)}</select></label>
+    </div>
+    {result && result.rows.length > 0 ? <>
+      <section className="panel comparison-summary">
+        <PanelHeading title={historical ? '历史回放对照' : '真实留档对照'} meta={'共同期次 ' + result.rows.length + ' 期 · 奖额完整 ' + result.qualified + ' 期 · 每套每期 8 注'}
+          action={<span className="feature-icon"><FlaskConical size={20} /></span>} />
+        {result.metrics.length > 0 ? <div className="compare-grid">{result.metrics.map(metric => <article className="metric-card" key={metric.role}>
+          <div className="metric-role"><i className={metric.role} />{roleLabels[metric.role]}</div><h3>{money(metric.prize - metric.cost)}</h3>
+          <span>累计模拟净额 · {metric.winIssues}/{metric.draws} 期见奖</span>
+          <dl><div><dt>成本</dt><dd>{money(metric.cost)}</dd></div><div><dt>奖金</dt><dd>{money(metric.prize)}</dd></div>
+            {metric.pairedMeanDelta != null && <div><dt>每期较随机净额差</dt><dd>{money(metric.pairedMeanDelta)}</dd></div>}
+            {metric.pairedInterval && <div><dt>近似 95% 区间</dt><dd>{money(metric.pairedInterval[0])} 至 {money(metric.pairedInterval[1])}</dd></div>}
+          </dl><small>{metric.version}</small>
+        </article>)}</div> : <div className="hint"><Info size={16} />{result.mixedVersions ? '存在多个策略版本，请按下方逐期查看。' : '暂时没有三个方案的奖额均已公布的期次。'}</div>}
+        <div className="hint"><Info size={16} />{historical ? '每期只使用该期之前的开奖数据生成方案。' : '这里只统计开奖前实际冻结的票组。'} 随机对照为同注数的一组固定抽样。</div>
+      </section>
+      <section className="panel data-panel">
+        <PanelHeading title="逐期对照" action={<span className="feature-icon neutral"><BarChart3 size={18} /></span>} />
+        <div className="table-wrap"><table className="comparison-table"><thead><tr><th>期号 / 日期</th>{roles.map(role => <th key={role}>{roleLabels[role]}净额</th>)}{!historical && <th>档案</th>}</tr></thead><tbody>{
+          [...result.rows].reverse().map(row => <tr key={row.issue}>
+            <td><strong>{row.issue}</strong><small>{row.date}</small></td>
+            {roles.map(role => { const item = row.results.find(value => value.role === role); return <td key={role}>{item?.prize == null ? '待公布' : money(item.prize - item.cost)}<small>{item?.wins || 0} 注见奖</small></td> })}
+            {!historical && <td><button type="button" className="text-button" onClick={() => navigate('archives', game, row.issue)}>查看 </button></td>}
+          </tr>)
+        }</tbody></table></div>
+      </section>
+    </> : <section className="panel">
+      <Empty title={historical ? '没有足够的历史开奖样本' : '暂无已开奖的留档方案'} loading={comparison.loading} error={comparison.error}>
+        {historical ? '至少需要 11 期官方数据，前 10 期用于预热。' : '开奖后会在这里对照每期冻结的三套策略。'}
+      </Empty>
+      {!historical && !comparison.loading && <div className="panel-tail centered"><button type="button" className="secondary" onClick={() => setHistorical(true)}>查看历史回放</button></div>}
+    </section>}
+  </>
+}

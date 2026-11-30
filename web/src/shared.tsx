@@ -1,0 +1,159 @@
+import { useEffect, useState, type ReactNode } from 'react'
+import { AlertCircle, CalendarClock, CheckCircle2, FolderOpen, LoaderCircle } from 'lucide-react'
+import type { Draw, Game, GameOverview, Role, Ticket } from './types'
+
+export type TrendZone = 'main' | 'extra' | 'special' | 'p0' | 'p1' | 'p2' | 'p3' | 'p4' | 'p5'
+
+type GameInfo = {
+  label: string
+  mark: string
+  schedule: string
+  defaultPlay: string
+  positions: string[]
+  zones: [TrendZone, string][]
+  mainCount: number
+  extraCount?: number
+}
+
+const threePositions = ['百位', '十位', '个位']
+const fivePositions = ['万位', '千位', ...threePositions]
+const starPositions = ['第1位', '第2位', '第3位', '第4位', '第5位', '第6位']
+const positionZones = (positions: string[]) => positions.map((label, i): [TrendZone, string] => [('p' + i) as TrendZone, label])
+
+export const games: Record<Game, GameInfo> = {
+  ssq: { label: '双色球', mark: '双', schedule: '周二 / 周四 / 周日', defaultPlay: 'standard', positions: [], zones: [['main', '红球'], ['extra', '蓝球']], mainCount: 33, extraCount: 16 },
+  dlt: { label: '超级大乐透', mark: '大', schedule: '周一 / 周三 / 周六', defaultPlay: 'standard', positions: [], zones: [['main', '前区'], ['extra', '后区']], mainCount: 35, extraCount: 12 },
+  fc3d: { label: '福彩3D', mark: '3D', schedule: '每日开奖', defaultPlay: 'direct', positions: threePositions, zones: positionZones(threePositions), mainCount: 10 },
+  kl8: { label: '快乐8', mark: '8', schedule: '每日开奖', defaultPlay: 'pick5', positions: [], zones: [['main', '全部号码']], mainCount: 80 },
+  pl3: { label: '排列3', mark: 'P3', schedule: '每日开奖', defaultPlay: 'direct', positions: threePositions, zones: positionZones(threePositions), mainCount: 10 },
+  pl5: { label: '排列5', mark: 'P5', schedule: '每日开奖', defaultPlay: 'standard', positions: fivePositions, zones: positionZones(fivePositions), mainCount: 10 },
+  qxc: { label: '7星彩', mark: '星', schedule: '周二 / 周五 / 周日', defaultPlay: 'standard', positions: starPositions, zones: [...positionZones(starPositions), ['extra', '第7位']], mainCount: 10, extraCount: 15 },
+  qlc: { label: '七乐彩', mark: '七', schedule: '周一 / 周三 / 周五', defaultPlay: 'standard', positions: [], zones: [['main', '基本号码'], ['special', '特别号码']], mainCount: 30 },
+}
+
+export const roleLabels: Record<Role, string> = { primary: '主策略', challenger: '实验策略', baseline: '随机对照' }
+export const roles = ['primary', 'challenger', 'baseline'] as const
+
+export const pad = (value: number, game: Game) => String(value).padStart(games[game].positions.length ? 1 : 2, '0')
+export const money = (value: number | null | undefined) => value == null ? '待公布' : new Intl.NumberFormat('zh-CN', {
+  style: 'currency', currency: 'CNY', minimumFractionDigits: 0, maximumFractionDigits: 2,
+}).format(value / 100)
+
+export function formatDate(value: string, options: Intl.DateTimeFormatOptions) {
+  return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', ...options }).format(new Date(value))
+}
+
+export const dateLabel = (value: string) => formatDate(value, { month: 'long', day: 'numeric', weekday: 'short' })
+export const timeLabel = (value: string) => formatDate(value, { hour: '2-digit', minute: '2-digit', hour12: false })
+export const fullTime = (value: string) => formatDate(value, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
+
+export async function api<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(path, options)
+  if (!response.ok) {
+    const value = await response.json().catch(() => null)
+    throw new Error(value?.error || '服务暂不可用，请稍后再试。')
+  }
+  return response.json() as Promise<T>
+}
+
+type Remote<T> = { data: T | undefined; error: string | null; loading: boolean }
+type RequestState<T> = Remote<T> & { key: string | null }
+
+export function useRemote<T>(path: string | null, version = ''): Remote<T> {
+  const key = path === null ? null : path + '|' + version
+  const [state, setState] = useState<RequestState<T>>({ key: null, data: undefined, error: null, loading: false })
+  useEffect(() => {
+    if (!path) return
+    const controller = new AbortController()
+    api<T>(path, { signal: controller.signal }).then(data => {
+      if (!controller.signal.aborted) setState({ key, data, error: null, loading: false })
+    }).catch(error => {
+      if (!controller.signal.aborted) setState({ key, data: undefined, error: error.message, loading: false })
+    })
+    return () => controller.abort()
+  }, [key, path])
+
+  if (state.key === key) return state
+  return { data: undefined, error: null, loading: !!path }
+}
+
+export function GameMark({ game }: { game: Game }) {
+  return <span className={'game-mark ' + game} aria-hidden="true">{games[game].mark}</span>
+}
+
+export function Balls({ game, ticket, limit, winning, grouped = false, size = 'normal' }: {
+  game: Game; ticket: Ticket & { special?: number | null }; limit?: number; winning?: Draw | null; grouped?: boolean; size?: 'normal' | 'small' | 'large'
+}) {
+  const values = ticket.main.slice(0, limit)
+  const extraLabel = games[game].zones.find(([id]) => id === 'extra')?.[1] || '副区'
+  const labels = [ticket.main.map(n => pad(n, game)).join(' ')]
+  if (ticket.extra.length) labels.push(extraLabel + ' ' + ticket.extra.map(n => pad(n, game)).join(' '))
+  if (ticket.special != null) labels.push('特别号码 ' + pad(ticket.special, game))
+  return (
+    <div className={'balls ' + size + ' ball-theme-' + game} role="group" aria-label={labels.join("，")}>
+      {values.map((number, index) => {
+        const hit = winning && (!games[game].positions.length ? winning.main.includes(number) : grouped ?
+          values.slice(0, index + 1).filter(n => n === number).length <= winning.main.filter(n => n === number).length :
+          winning.main[index] === number)
+        const specialHit = game === 'qlc' && winning?.special === number
+        return <span className={'ball main' + (hit ? ' hit' : '') + (specialHit ? ' special-hit' : '')} key={index}>{pad(number, game)}{(hit || specialHit) && <span className="sr-only"> {specialHit ? '命中特别号码' : '命中'}</span>}</span>
+      })}
+      {limit != null && ticket.main.length > limit && <span className="more-balls">+{ticket.main.length - limit}</span>}
+      {(ticket.extra.length > 0 || ticket.special != null) && <span className="ball-separator" aria-hidden="true" />}
+      {ticket.extra.map((number, index) => <span className={'ball extra' + (winning?.extra.includes(number) ? ' hit' : '')} key={index}>{pad(number, game)}</span>)}
+      {ticket.special != null && <span className="ball special" title="特别号码">{pad(ticket.special, game)}</span>}
+    </div>
+  )
+}
+
+export function Status({ type }: { type: GameOverview['phase'] | 'settled' | 'prizes' | 'preview' | 'excluded' }) {
+  const labels = {
+    frozen: '已留档', missed: '未留档', scheduled: '待自动留档', 'no-data': '等待同步',
+    settled: '已结算', prizes: '待奖额公布', preview: '方案预览', excluded: '已排除',
+  }
+  const Icon = type === 'settled' || type === 'frozen' ? CheckCircle2 : type === 'missed' || type === 'excluded' ? AlertCircle : CalendarClock
+  return <span className={'status ' + type}><Icon size={13} />{labels[type]}</span>
+}
+
+export function Empty({ title, children, loading, error }: { title: string; children?: ReactNode; loading?: boolean; error?: string | null }) {
+  const Icon = loading ? LoaderCircle : error ? AlertCircle : FolderOpen
+  return <div className="empty">
+    <span className="empty-icon"><Icon size={23} className={loading ? 'spin' : ''} /></span>
+    <strong>{loading ? '正在加载' : error ? '加载失败' : title}</strong>
+    {error ? <p>{error}</p> : children && <p>{children}</p>}
+  </div>
+}
+
+export function PanelHeading({ title, meta, action }: { title: string; meta?: ReactNode; action?: ReactNode }) {
+  return <header className="panel-heading">
+    <div><h2>{title}</h2>{meta && <p>{meta}</p>}</div>
+    {action}
+  </header>
+}
+
+export function GameTabs({ game, onChange }: { game: Game; onChange: (game: Game) => void }) {
+  return <div className="game-tabs" aria-label="选择彩种">
+    {(Object.keys(games) as Game[]).map(item => <button type="button" key={item} className={game === item ? 'selected' : ''} onClick={() => onChange(item)} aria-pressed={item === game}>
+      <GameMark game={item} /> {games[item].label}
+    </button>)}
+  </div>
+}
+
+export function uniqueCount(tickets: Ticket[], key: 'main' | 'extra') {
+  return new Set(tickets.flatMap(ticket => ticket[key])).size
+}
+
+export function frequencies(history: Draw[], game: Game, zone: TrendZone) {
+  const count = zone === 'extra' ? games[game].extraCount || 0 : games[game].mainCount
+  const offset = zone.startsWith('p') || (game === 'qxc' && zone === 'extra') ? 0 : 1
+  return Array.from({ length: count }, (_, index) => {
+    const number = index + offset
+    const hits = history.map(draw => {
+      if (zone === 'main' || zone === 'extra') return draw[zone].includes(number)
+      if (zone === 'special') return draw.special === number
+      return draw.main[Number(zone[1])] === number
+    })
+    const first = hits.indexOf(true)
+    return { number, hits: hits.filter(Boolean).length, gap: first < 0 ? hits.length : first }
+  })
+}

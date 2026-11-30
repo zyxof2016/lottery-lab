@@ -1,0 +1,168 @@
+mod domain;
+mod games;
+mod official;
+mod service;
+mod store;
+
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use chrono::Utc;
+use domain::{Game, Role};
+use serde::Deserialize;
+use serde_json::json;
+use service::Lab;
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use tower_http::services::ServeDir;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let database =
+        PathBuf::from(std::env::var("LOTTERY_DATA_DIR").unwrap_or_else(|_| "data".into()));
+    let web = PathBuf::from(std::env::var("LOTTERY_WEB_DIR").unwrap_or_else(|_| "web/dist".into()));
+    let bind: SocketAddr = std::env::var("LOTTERY_BIND")
+        .unwrap_or_else(|_| "127.0.0.1:4174".into())
+        .parse()?;
+    let lab = Lab::new(&database)?;
+    lab.start_scheduler();
+
+    let api = Router::new()
+        .route("/health", get(|| async { Json(json!({"ok": true})) }))
+        .route("/overview", get(overview))
+        .route("/draws", get(draws))
+        .route("/preview", get(preview))
+        .route("/archives", get(archives))
+        .route("/archives/{game}/{issue}", get(archive))
+        .route("/compare", get(comparison))
+        .route("/sync", post(sync))
+        .with_state(lab);
+    let app = Router::new()
+        .nest("/api", api)
+        .fallback_service(ServeDir::new(web));
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    println!("Lottery Lab · http://{}", listener.local_addr()?);
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+    Ok(())
+}
+
+struct ApiError(StatusCode, String);
+type ApiResult = Result<Response, ApiError>;
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(error: anyhow::Error) -> Self {
+        eprintln!("API 错误: {error:#}");
+        Self(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "处理失败，请稍后重试。".into(),
+        )
+    }
+}
+
+#[derive(Deserialize)]
+struct GameQuery {
+    game: Game,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct PlanQuery {
+    game: Game,
+    play: Option<String>,
+    count: Option<usize>,
+    role: Option<Role>,
+}
+
+#[derive(Deserialize)]
+struct CompareQuery {
+    game: Game,
+    play: Option<String>,
+    historical: Option<bool>,
+    limit: Option<usize>,
+}
+
+async fn overview(State(lab): State<Arc<Lab>>) -> ApiResult {
+    Ok(Json(lab.overview(Utc::now())?).into_response())
+}
+
+async fn draws(State(lab): State<Arc<Lab>>, Query(query): Query<GameQuery>) -> ApiResult {
+    let rows = lab
+        .store()?
+        .history(query.game, query.limit.unwrap_or(30).clamp(1, 120))?;
+    Ok(Json(rows).into_response())
+}
+
+async fn preview(State(lab): State<Arc<Lab>>, Query(query): Query<PlanQuery>) -> ApiResult {
+    let play = query
+        .play
+        .as_deref()
+        .unwrap_or_else(|| query.game.default_play());
+    let count = query.count.unwrap_or(games::ARCHIVE_TICKETS);
+    if !(1..=12).contains(&count) || !query.game.plays().iter().any(|(id, _)| id == play) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "请选择有效玩法及 1 至 12 注。".into(),
+        ));
+    }
+    let result = lab.preview(query.game, play, count, query.role.unwrap_or(Role::Primary))?;
+    Ok(Json(result).into_response())
+}
+
+async fn archives(State(lab): State<Arc<Lab>>, Query(query): Query<GameQuery>) -> ApiResult {
+    let rows = lab
+        .store()?
+        .archive_rows(query.game, query.limit.unwrap_or(40).clamp(1, 100))?;
+    Ok(Json(rows).into_response())
+}
+
+async fn archive(
+    State(lab): State<Arc<Lab>>,
+    Path((game, issue)): Path<(Game, String)>,
+) -> ApiResult {
+    let result = lab
+        .store()?
+        .archive(game, &issue)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "该期没有冻结档案。".into()))?;
+    Ok(Json(result).into_response())
+}
+
+async fn comparison(State(lab): State<Arc<Lab>>, Query(query): Query<CompareQuery>) -> ApiResult {
+    let play = query
+        .play
+        .unwrap_or_else(|| query.game.default_play().to_owned());
+    if !query.game.plays().iter().any(|(id, _)| id == &play) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "请选择有效玩法。".into()));
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        lab.compare(
+            query.game,
+            &play,
+            query.historical.unwrap_or(false),
+            query.limit.unwrap_or(20).clamp(1, 50),
+        )
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
+    Ok(Json(result).into_response())
+}
+
+async fn sync(State(lab): State<Arc<Lab>>) -> ApiResult {
+    let refreshed = lab.refresh().await;
+    Ok(
+        Json(json!({"refreshed": refreshed, "overview": lab.overview(Utc::now())?}))
+            .into_response(),
+    )
+}

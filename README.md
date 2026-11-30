@@ -1,0 +1,67 @@
+# 彩票实验室
+
+彩票实验室是一套本地运行的中文量化分析工作台。目前覆盖双色球、超级大乐透、福彩3D、快乐8、排列3、排列5、7星彩和七乐彩，提供独立选号策略、官方开奖、号码走势、自动留档、逐注结算和同预算复盘。
+
+## 启动
+
+在仓库根目录运行。需要 Rust 1.88+、Node.js 20+ 和 npm。Linux 编译环境需有 C 编译器、`pkg-config` 和 OpenSSL 开发库。
+
+```bash
+npm --prefix web ci
+npm --prefix web run build
+cargo run --locked
+```
+
+打开 [本地工作台](http://127.0.0.1:4174)。应用启动后会从官方数据源同步开奖。数据存入 `data/lottery.sqlite3`，后台每 5 分钟同步，顶部的「同步开奖」支持手动刷新。
+
+前端开发时，在后端运行期间另开终端执行 `npm --prefix web run dev`。Vite 会将 `/api` 代理到默认后端地址。
+
+## 留档和复盘
+
+- 服务每 20 秒检查是否进入冻结窗口。福彩按北京时间 19:30 开始冻结、20:00 停止，体彩为 20:30 和 21:00。服务需要在该窗口内运行。每彩种每期冻结一次，每个玩法同时冻结主策略、实验策略和随机对照，各 8 注。
+- 下一期按最新一期和常规开奖日历推算。休市、延迟或临时改期可以通过数据目录中的 `calendar.json` 指定。调整后重启服务。
+- 档案保留票组、策略版本、开奖数据修订号、排序或组票依据以及 SHA-256 摘要。官方号码或奖额有更正时追加修订和结算，原档案继续可查。
+- 「留档实绩」只统计实际冻结且开奖的方案。「历史回放」按期用先前开奖滚动生成，单独展示。回放使用本地库现行的官方修订版。奖额未公布的对照组在逐期表中保留，汇总只使用可完整结算的共同期次。
+- 支持双色球、排列5、7星彩和七乐彩的基本单式，大乐透的基本和追加单式，福彩3D和排列3的直选、组三和组六，以及快乐8选一至选十的单式。奖金按官方普通奖级计算，推广派奖单独条件暂不计入。
+
+日历约定示例，可使用 `closedDates` 指定休市日，也可使用 `overrides` 为单个彩种期次指定新开奖日期。
+
+```json
+{
+  "closedDates": ["2027-01-01"],
+  "overrides": []
+}
+```
+
+`overrides` 的记录字段为 `game`、`issue`、`date`，日期使用 YYYY-MM-DD。上例只说明文件格式，请按发行机构公告填写日期。新策略通过并行留档进入观察，每个彩种独立更新版本。回放结果用于研究策略，历史统计和策略评分不代表下一期的中奖概率。
+
+## 代码结构
+
+- `src/games/` 包含八个独立引擎，各自负责候选生成、组票、奖级判断和漏选归因。
+- `src/official.rs` 校验和转换中国福彩网与中国体彩网的开奖数据。同步失败时继续使用本地已入库的数据。
+- `src/service.rs` 管理任务、日历、方案预览和配对复盘。`src/store.rs` 管理 SQLite 留档、开奖修订和结算事务。
+- `web/src/` 包含 React 页面、样式和数据组件。内嵌界面字体是 Noto Sans SC 子集，授权随构建输出保存在 `fonts/OFL.txt`。
+
+默认监听 `127.0.0.1:4174`。环境变量 `LOTTERY_BIND`、`LOTTERY_DATA_DIR` 和 `LOTTERY_WEB_DIR` 可调整监听地址、数据目录和前端目录。
+
+## 检查
+
+```bash
+cargo fmt --check
+cargo test --locked
+npm --prefix web run build
+```
+
+单独验证重复冻结和官方更正，可运行 `cargo test --locked freeze_is_idempotent_and_corrections_append_settlements`。
+
+## 规则来源
+
+- [双色球规则变更公告](https://www.swlc.net.cn/article/403a79b8-ae7b-4e38-9b17-c98f454c03d1.html)
+- [超级大乐透玩法与奖级规则](https://m.lottery.gov.cn/ksjz/m/yxgz_dlt/)
+- [福彩3D规则](https://www.swlc.net.cn/games/3d.html)
+- [快乐8规则](https://www.zhcw.com/c/2025-12-30/837757.shtml)
+- [排列3现行玩法与奖级](https://www.gstc.org.cn/newsDetail/080300/79667)
+- [排列5游戏规则](https://m.lottery.gov.cn/ksjz/plw/guize/)
+- [7星彩游戏规则](https://www.gstc.org.cn/newsDetail/030600/030604)
+- [七乐彩游戏规则](https://www.gxcaipiao.com.cn/rule/qlc.html)
+- [体彩销售截止和开奖时间公告](https://m.lottery.gov.cn/xxgk/tzggz/20221220/10027143.html)

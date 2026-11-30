@@ -1,0 +1,761 @@
+use crate::{
+    domain::{Capture, Draw, Game, Issue, Plan, PlanResult, Role, digest},
+    games::{self, ARCHIVE_TICKETS, Request},
+    official::Official,
+    store::{RecordedDraw, Store},
+};
+use anyhow::Context;
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
+
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStatus {
+    pub attempted_at: Option<DateTime<Utc>>,
+    pub succeeded_at: Option<DateTime<Utc>>,
+    pub error: Option<String>,
+    pub changes: usize,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Calendar {
+    #[serde(default)]
+    closed_dates: BTreeSet<NaiveDate>,
+    #[serde(default)]
+    overrides: Vec<CalendarOverride>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CalendarOverride {
+    game: Game,
+    issue: String,
+    date: NaiveDate,
+}
+
+impl Calendar {
+    fn load(path: &Path) -> anyhow::Result<Self> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+    }
+
+    fn next(&self, latest: &Draw) -> Option<Issue> {
+        let game = latest.game;
+        let override_date = self
+            .overrides
+            .iter()
+            .filter(|row| row.game == game && row.issue > latest.issue && row.date > latest.date)
+            .min_by(|a, b| a.issue.cmp(&b.issue));
+        let last_index: u32 = latest
+            .issue
+            .get(latest.issue.len().checked_sub(3)?..)?
+            .parse()
+            .ok()?;
+        let day = (1..=60)
+            .filter_map(|offset| latest.date.checked_add_days(chrono::Days::new(offset)))
+            .find(|date| game.draw_day(*date) && !self.closed_dates.contains(date))?;
+        let issue = game.issue_for(
+            day.year(),
+            if day.year() == latest.date.year() {
+                last_index + 1
+            } else {
+                1
+            },
+        );
+        if let Some(row) = override_date.filter(|row| row.issue <= issue) {
+            return Some(Issue::new(game, row.issue.clone(), row.date));
+        }
+        Some(Issue::new(game, issue, day))
+    }
+}
+
+pub struct Lab {
+    store: Mutex<Store>,
+    official: Official,
+    calendar: Calendar,
+    statuses: Mutex<BTreeMap<Game, SyncStatus>>,
+    sync_lock: tokio::sync::Mutex<()>,
+}
+
+impl Lab {
+    pub fn new(data_dir: &Path) -> anyhow::Result<Arc<Self>> {
+        std::fs::create_dir_all(data_dir)?;
+        Ok(Arc::new(Self {
+            store: Mutex::new(Store::open(&data_dir.join("lottery.sqlite3"))?),
+            official: Official::new()?,
+            calendar: Calendar::load(&data_dir.join("calendar.json"))?,
+            statuses: Mutex::new(BTreeMap::new()),
+            sync_lock: tokio::sync::Mutex::new(()),
+        }))
+    }
+
+    pub fn store(&self) -> anyhow::Result<MutexGuard<'_, Store>> {
+        self.store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("本地数据库暂不可用"))
+    }
+
+    pub fn start_scheduler(self: &Arc<Self>) {
+        let lab = self.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(300));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                lab.refresh().await;
+            }
+        });
+
+        let lab = self.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(20));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                let lab = lab.clone();
+                match tokio::task::spawn_blocking(move || lab.freeze_due(Utc::now)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => eprintln!("自动留档失败: {error:#}"),
+                    Err(error) => eprintln!("留档任务中断: {error}"),
+                }
+            }
+        });
+    }
+
+    pub async fn refresh(self: &Arc<Self>) -> bool {
+        let Ok(_guard) = self.sync_lock.try_lock() else {
+            return false;
+        };
+        let now = Utc::now();
+        let recently = self.statuses.lock().unwrap().values().any(|status| {
+            status
+                .attempted_at
+                .is_some_and(|last| now.signed_duration_since(last).num_seconds() < 30)
+        });
+        if recently {
+            return false;
+        }
+
+        let mut tasks = tokio::task::JoinSet::new();
+        for game in Game::ALL {
+            let lab = self.clone();
+            tasks.spawn(async move {
+                let count = if lab
+                    .store()
+                    .ok()
+                    .and_then(|db| db.draw_count(game).ok())
+                    .unwrap_or(0)
+                    < 100
+                {
+                    120
+                } else {
+                    35
+                };
+                let result = lab
+                    .official
+                    .history(game, count)
+                    .await
+                    .and_then(|draws| lab.store()?.ingest(&draws, Utc::now()));
+                let mut statuses = lab.statuses.lock().unwrap();
+                let status = statuses.entry(game).or_default();
+                status.attempted_at = Some(now);
+                match result {
+                    Ok(changes) => {
+                        status.changes = changes;
+                        status.error = None;
+                        status.succeeded_at = Some(Utc::now());
+                    }
+                    Err(error) => {
+                        eprintln!("{} 同步失败: {error:#}", game);
+                        status.changes = 0;
+                        status.error =
+                            Some("官方数据暂不可用，页面继续使用上次同步的开奖。".into());
+                    }
+                }
+            });
+        }
+        while let Some(result) = tasks.join_next().await {
+            if let Err(error) = result {
+                eprintln!("开奖同步任务中断: {error}");
+            }
+        }
+        true
+    }
+
+    pub fn overview(&self, now: DateTime<Utc>) -> anyhow::Result<Overview> {
+        let store = self.store()?;
+        let statuses = self.statuses.lock().unwrap();
+        let mut games = Vec::new();
+        for game in Game::ALL {
+            let latest = store.history(game, 1)?.pop();
+            let next = latest
+                .as_ref()
+                .and_then(|row| self.calendar.next(&row.draw));
+            let phase = if let Some(issue) = &next {
+                if store.already_frozen(game, &issue.issue)? {
+                    "frozen"
+                } else if now >= issue.cutoff_at {
+                    "missed"
+                } else {
+                    "scheduled"
+                }
+            } else {
+                "no-data"
+            };
+            games.push(GameOverview {
+                game,
+                name: game.name(),
+                source: game.source(),
+                schedule: game.schedule_text(),
+                latest,
+                next,
+                phase,
+                plays: game
+                    .plays()
+                    .into_iter()
+                    .map(|(id, label)| PlayOption { id, label })
+                    .collect(),
+                default_play: game.default_play(),
+                draw_count: store.draw_count(game)?,
+                archive_count: store.archive_count(game)?,
+                sync: statuses.get(&game).cloned().unwrap_or_default(),
+            });
+        }
+        Ok(Overview { now, games })
+    }
+
+    pub fn preview(
+        &self,
+        game: Game,
+        play: &str,
+        count: usize,
+        role: Role,
+    ) -> anyhow::Result<Option<Preview>> {
+        let history = self.history(game, 90)?;
+        let Some(latest) = history.last() else {
+            return Ok(None);
+        };
+        let issue = self.calendar.next(latest).context("没有可用的下一期日程")?;
+        if count == ARCHIVE_TICKETS
+            && let Some(detail) = self.store()?.archive(game, &issue.issue)?
+        {
+            let capture = detail.archive.capture;
+            if let Some(plan) = capture
+                .plans
+                .into_iter()
+                .find(|plan| plan.play == play && plan.role == role)
+            {
+                return Ok(Some(Preview {
+                    input_issue: capture.input_issue,
+                    issue: capture.issue,
+                    plan,
+                    frozen: true,
+                }));
+            }
+        }
+        let plan = games::generate(&Request {
+            game,
+            issue: &issue.issue,
+            play,
+            count,
+            role,
+            history: &history,
+        })?;
+        Ok(Some(Preview {
+            input_issue: latest.issue.clone(),
+            issue,
+            plan,
+            frozen: false,
+        }))
+    }
+
+    fn freeze_due(&self, now: impl Fn() -> DateTime<Utc>) -> anyhow::Result<()> {
+        let mut first_error = None;
+        for game in Game::ALL {
+            if let Err(error) = self.freeze_game(game, &now) {
+                eprintln!("{game} 留档失败: {error:#}");
+                first_error.get_or_insert(error);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    fn freeze_game(&self, game: Game, now: impl Fn() -> DateTime<Utc>) -> anyhow::Result<()> {
+        let at = now();
+        let records = self.store()?.history(game, 90)?;
+        let input_revisions = records
+            .iter()
+            .map(|row| (row.draw.issue.clone(), row.revision))
+            .collect();
+        let history: Vec<_> = records.into_iter().rev().map(|row| row.draw).collect();
+        let Some(latest) = history.last() else {
+            return Ok(());
+        };
+        let Some(issue) = self.calendar.next(latest) else {
+            return Ok(());
+        };
+        if at < issue.freeze_at
+            || at >= issue.cutoff_at
+            || self.store()?.already_frozen(game, &issue.issue)?
+        {
+            return Ok(());
+        }
+
+        let mut plans = Vec::new();
+        for (play, _) in game.plays() {
+            for role in Role::ALL {
+                plans.push(games::generate(&Request {
+                    game,
+                    issue: &issue.issue,
+                    play: &play,
+                    count: ARCHIVE_TICKETS,
+                    role,
+                    history: &history,
+                })?);
+            }
+        }
+        let rule_version = game.version(&issue.issue).into();
+        let capture = Capture {
+            issue,
+            frozen_at: at,
+            input_issue: latest.issue.clone(),
+            input_digest: digest(&serde_json::to_vec(&history)?),
+            input_revisions,
+            rule_version,
+            plans,
+        };
+        self.store()?.freeze(capture, now())?;
+        Ok(())
+    }
+
+    fn history(&self, game: Game, limit: usize) -> anyhow::Result<Vec<Draw>> {
+        Ok(self
+            .store()?
+            .history(game, limit)?
+            .into_iter()
+            .rev()
+            .map(|row| row.draw)
+            .collect())
+    }
+
+    pub fn compare(
+        &self,
+        game: Game,
+        play: &str,
+        historical: bool,
+        limit: usize,
+    ) -> anyhow::Result<Comparison> {
+        anyhow::ensure!(
+            game.plays().iter().any(|(id, _)| id == play),
+            "该彩种不支持这个玩法"
+        );
+        let mut rows = Vec::new();
+        if historical {
+            let history = self.history(game, limit + 40)?;
+            let first = history.len().saturating_sub(limit).max(10);
+            for index in first..history.len() {
+                let draw = &history[index];
+                let results = Role::ALL
+                    .into_iter()
+                    .map(|role| {
+                        let plan = games::generate(&Request {
+                            game,
+                            issue: &draw.issue,
+                            play,
+                            count: ARCHIVE_TICKETS,
+                            role,
+                            history: &history[..index],
+                        })?;
+                        Ok(games::settle(game, &plan, draw))
+                    })
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                rows.push(ComparisonRow::new(draw, results));
+            }
+        } else {
+            let store = self.store()?;
+            for row in store.archive_rows(game, limit)? {
+                let Some(detail) = store.archive(game, &row.issue)? else {
+                    continue;
+                };
+                let Some(draw) = detail.draw else { continue };
+                let results: Vec<_> = detail
+                    .results
+                    .into_iter()
+                    .filter(|result| result.play == play)
+                    .collect();
+                if results.len() == 3 {
+                    rows.push(ComparisonRow::new(&draw.draw, results));
+                }
+            }
+            rows.reverse();
+        }
+
+        let variants: BTreeSet<_> = rows
+            .iter()
+            .map(|row| {
+                row.results
+                    .iter()
+                    .map(|result| &result.version)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        // Do not combine incompatible versions when a strategy is upgraded.
+        let metrics = if variants.len() < 2 {
+            summarize(&rows)
+        } else {
+            vec![]
+        };
+        let qualified = rows
+            .iter()
+            .filter(|row| row.results.iter().all(|item| item.prize.is_some()))
+            .count();
+        Ok(Comparison {
+            historical,
+            qualified,
+            mixed_versions: variants.len() > 1,
+            rows,
+            metrics,
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Overview {
+    pub now: DateTime<Utc>,
+    pub games: Vec<GameOverview>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameOverview {
+    pub game: Game,
+    pub name: &'static str,
+    pub source: &'static str,
+    pub schedule: &'static str,
+    pub latest: Option<RecordedDraw>,
+    pub next: Option<Issue>,
+    pub phase: &'static str,
+    pub default_play: &'static str,
+    plays: Vec<PlayOption>,
+    pub draw_count: usize,
+    pub archive_count: usize,
+    pub sync: SyncStatus,
+}
+
+#[derive(Serialize)]
+struct PlayOption {
+    id: String,
+    label: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preview {
+    pub issue: Issue,
+    pub input_issue: String,
+    pub plan: Plan,
+    pub frozen: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Comparison {
+    historical: bool,
+    qualified: usize,
+    mixed_versions: bool,
+    rows: Vec<ComparisonRow>,
+    metrics: Vec<ComparisonMetrics>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ComparisonRow {
+    issue: String,
+    date: NaiveDate,
+    results: Vec<ComparisonValue>,
+}
+
+impl ComparisonRow {
+    fn new(draw: &Draw, results: Vec<PlanResult>) -> Self {
+        Self {
+            issue: draw.issue.clone(),
+            date: draw.date,
+            results: results
+                .into_iter()
+                .map(|result| ComparisonValue {
+                    role: result.role,
+                    version: result.version,
+                    wins: result.wins,
+                    cost: result.cost,
+                    prize: result.prize,
+                    best_main: result.best_main,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ComparisonValue {
+    role: Role,
+    version: String,
+    wins: usize,
+    cost: u64,
+    prize: Option<u64>,
+    best_main: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ComparisonMetrics {
+    role: Role,
+    version: String,
+    draws: usize,
+    win_issues: usize,
+    cost: u64,
+    prize: u64,
+    paired_mean_delta: Option<f64>,
+    paired_interval: Option<[f64; 2]>,
+}
+
+fn summarize(rows: &[ComparisonRow]) -> Vec<ComparisonMetrics> {
+    let complete: Vec<_> = rows
+        .iter()
+        .filter(|row| row.results.len() == 3 && row.results.iter().all(|item| item.prize.is_some()))
+        .collect();
+    if complete.is_empty() {
+        return vec![];
+    }
+    Role::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(i, role)| {
+            let draws = complete.len();
+            let values: Vec<_> = complete.iter().map(|row| &row.results[i]).collect();
+            let diffs: Vec<_> = complete
+                .iter()
+                .map(|row| {
+                    let value = &row.results[i];
+                    let baseline = &row.results[2];
+                    (value.prize.unwrap() as f64 - value.cost as f64)
+                        - (baseline.prize.unwrap() as f64 - baseline.cost as f64)
+                })
+                .collect();
+            let mean = diffs.iter().sum::<f64>() / draws as f64;
+            let interval = if draws >= 10 && role != Role::Baseline {
+                let variance = diffs
+                    .iter()
+                    .map(|&value| (value - mean).powi(2))
+                    .sum::<f64>()
+                    / (draws - 1) as f64;
+                let error = 1.96 * (variance / draws as f64).sqrt();
+                (error > 0.0).then_some([mean - error, mean + error])
+            } else {
+                None
+            };
+            ComparisonMetrics {
+                role,
+                version: values[0].version.clone(),
+                draws,
+                cost: values.iter().map(|value| value.cost).sum(),
+                prize: values.iter().map(|value| value.prize.unwrap()).sum(),
+                win_issues: values.iter().filter(|value| value.wins > 0).count(),
+                paired_mean_delta: (role != Role::Baseline).then_some(mean),
+                paired_interval: interval,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lab_fixture() -> anyhow::Result<Lab> {
+        Ok(Lab {
+            store: Mutex::new(Store::in_memory()?),
+            official: Official::new()?,
+            calendar: Calendar::default(),
+            statuses: Mutex::new(BTreeMap::new()),
+            sync_lock: tokio::sync::Mutex::new(()),
+        })
+    }
+
+    #[test]
+    fn scheduler_freezes_three_roles_and_feeds_the_live_review() -> anyhow::Result<()> {
+        let lab = lab_fixture()?;
+        let game = Game::Ssq;
+        let prior = Draw {
+            game,
+            issue: "2026137".into(),
+            date: "2026-11-29".parse()?,
+            main: vec![1, 2, 3, 4, 5, 6],
+            extra: vec![1],
+            special: None,
+            prizes: [
+                ("一等奖".into(), 500_000_000),
+                ("二等奖".into(), 1_000_000),
+                ("三等奖".into(), 300_000),
+                ("四等奖".into(), 20_000),
+                ("五等奖".into(), 1_000),
+                ("六等奖".into(), 500),
+            ]
+            .into_iter()
+            .collect(),
+            source: "fixture".into(),
+            pool: None,
+        };
+        let next = lab.calendar.next(&prior).unwrap();
+        lab.store()?
+            .ingest(std::slice::from_ref(&prior), next.freeze_at)?;
+        lab.freeze_due(|| next.cutoff_at)?;
+        assert_eq!(lab.store()?.archive_count(game)?, 0);
+        lab.freeze_due(|| next.freeze_at)?;
+        lab.freeze_due(|| next.freeze_at)?;
+
+        let preview = lab
+            .preview(game, game.default_play(), ARCHIVE_TICKETS, Role::Primary)?
+            .unwrap();
+        assert!(preview.frozen);
+        let snapshot = lab.store()?.archive(game, &next.issue)?.unwrap();
+        assert_eq!(
+            snapshot.archive.capture.input_revisions.get("2026137"),
+            Some(&1)
+        );
+        assert_eq!(snapshot.archive.capture.plans.len(), 3);
+        assert_eq!(lab.store()?.archive_count(Game::Dlt)?, 0);
+
+        let ticket = &preview.plan.tickets[0];
+        let result = Draw {
+            issue: next.issue.clone(),
+            date: next.date,
+            main: ticket.main.clone(),
+            extra: ticket.extra.clone(),
+            ..prior
+        };
+        lab.store()?.ingest(&[result], next.draw_at)?;
+        let live = lab.compare(game, game.default_play(), false, 20)?;
+        assert_eq!(live.qualified, 1);
+        assert_eq!(live.metrics.len(), 3);
+        assert_eq!(live.metrics[0].win_issues, 1);
+        assert!(
+            lab.compare(game, game.default_play(), true, 20)?
+                .rows
+                .is_empty()
+        );
+        assert_eq!(
+            lab.store()?
+                .archive(game, &next.issue)?
+                .unwrap()
+                .archive
+                .digest,
+            snapshot.archive.digest
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_four_new_games_freeze_and_settle_under_their_own_rules() -> anyhow::Result<()> {
+        let lab = lab_fixture()?;
+        let samples = [
+            (
+                Game::Pl3,
+                "26319",
+                "2026-11-29",
+                vec![9, 7, 2],
+                vec![],
+                None,
+                "直选",
+            ),
+            (
+                Game::Pl5,
+                "26319",
+                "2026-11-29",
+                vec![9, 7, 2, 7, 7],
+                vec![],
+                None,
+                "一等奖",
+            ),
+            (
+                Game::Qxc,
+                "26137",
+                "2026-11-29",
+                vec![1, 7, 5, 3, 3, 4],
+                vec![12],
+                None,
+                "一等奖",
+            ),
+            (
+                Game::Qlc,
+                "2026137",
+                "2026-11-27",
+                vec![2, 5, 6, 8, 16, 19, 28],
+                vec![],
+                Some(25),
+                "一等奖",
+            ),
+        ];
+        for (game, label, date, main, extra, special, grade) in samples {
+            let prior = Draw {
+                game,
+                issue: label.into(),
+                date: date.parse()?,
+                main,
+                extra,
+                special,
+                prizes: [(grade.into(), 50_000)].into_iter().collect(),
+                pool: None,
+                source: "fixture".into(),
+            };
+            let issue = lab.calendar.next(&prior).unwrap();
+            lab.store()?
+                .ingest(std::slice::from_ref(&prior), issue.freeze_at)?;
+            lab.freeze_game(game, || issue.freeze_at)?;
+            let play = game.default_play();
+            let preview = lab
+                .preview(game, play, ARCHIVE_TICKETS, Role::Primary)?
+                .unwrap();
+            assert!(preview.frozen);
+            let ticket = &preview.plan.tickets[0];
+            let special = if game == Game::Qlc {
+                (1..=30).find(|n| !ticket.main.contains(n))
+            } else {
+                None
+            };
+            let draw = Draw {
+                issue: issue.issue.clone(),
+                date: issue.date,
+                main: ticket.main.clone(),
+                extra: ticket.extra.clone(),
+                special,
+                ..prior
+            };
+            lab.store()?.ingest(&[draw], issue.draw_at)?;
+            let detail = lab.store()?.archive(game, &issue.issue)?.unwrap();
+            assert_eq!(
+                detail.archive.capture.rule_version,
+                game.version(&issue.issue)
+            );
+            let result = detail
+                .results
+                .iter()
+                .find(|outcome| outcome.play == play && outcome.role == Role::Primary)
+                .unwrap();
+            assert_eq!(result.outcomes[0].grade.as_deref(), Some(grade));
+            assert_eq!(result.outcomes[0].prize, Some(50_000));
+        }
+        assert_eq!(lab.store()?.archive_count(Game::Ssq)?, 0);
+        Ok(())
+    }
+}
