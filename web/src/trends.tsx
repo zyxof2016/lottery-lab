@@ -13,7 +13,7 @@ export function TrendsPage({ game, version, navigate }: { game: Game; version: s
   const [zone, setZone] = useState<TrendZone>(games[game].zones[0][0])
   const [view, setView] = useState<View>('chart')
   const [display, setDisplay] = useState<ChartOptions>({ showGaps: false, showLine: true, highlight: '' })
-  const rows = useRemote<Draw[]>('/api/draws?game=' + game + '&limit=' + sample, version)
+  const rows = useRemote<Draw[]>('/api/draws?game=' + game + '&limit=' + sample, version, true)
   const draws = rows.data
   const zones = games[game].zones
   const zoneLabel = zones.find(([id]) => id === zone)?.[1] ?? ''
@@ -38,6 +38,7 @@ export function TrendsPage({ game, version, navigate }: { game: Game; version: s
     <section className="panel trend-full">
       <PanelHeading title={title} meta={draws?.length ? '实际样本 ' + draws.length + ' 期 · 截至第 ' + draws[0].issue + ' 期' : undefined}
         action={<span className="feature-icon">{view === 'chart' ? <LineChart size={18} /> : <Layers3 size={18} />}</span>} />
+      {!!draws?.length && rows.error && <div className="hint" role="status">暂未更新，仍显示上次读取的开奖。</div>}
       {draws?.length ? view === 'chart'
         ? <TrendMatrix key={zone} draws={draws} game={game} zone={zone} title={title}
           display={display} change={patch => setDisplay(current => ({ ...current, ...patch }))} />
