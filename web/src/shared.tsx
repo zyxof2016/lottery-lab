@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { AlertCircle, CalendarClock, CheckCircle2, FolderOpen, LoaderCircle } from 'lucide-react'
-import type { Draw, Form, FormOption, Game, GameOverview, Role, Ticket, TicketStructure } from './types'
+import type { Draw, Form, FormOption, Game, GameOverview, Play, Role, Ticket, TicketStructure } from './types'
 
 export type TrendZone = 'main' | 'extra' | 'special' | 'p0' | 'p1' | 'p2' | 'p3' | 'p4' | 'p5'
 
@@ -166,7 +166,18 @@ export function formOptions(overview: GameOverview | undefined, play: string) {
   return overview?.plays.find(option => option.id === play)?.forms || [singleForm]
 }
 
+export function PlaySelect({ game, options, value, onChange }: {
+  game: Game; options?: Pick<Play, 'id' | 'label'>[]; value: string; onChange: (value: string) => void
+}) {
+  if (!options || options.length < 2) return null
+  const label = game === 'dlt' ? '是否追加' : game === 'kl8' ? '选几' : '玩法'
+  return <label><span>{label}</span><select aria-label={label} value={value} onChange={event => onChange(event.target.value)}>
+    {options.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+  </select></label>
+}
+
 export function FormSelect({ forms, value, onChange }: { forms: FormOption[]; value: Form; onChange: (value: Form) => void }) {
+  if (forms.length < 2) return null
   return <label><span>票型</span><select aria-label="票型" value={value} onChange={event => onChange(event.target.value as Form)}>
     {forms.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
   </select></label>

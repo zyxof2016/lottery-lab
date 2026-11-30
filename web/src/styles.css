@@ -315,7 +315,7 @@ select {
 .stats-strip { margin: 0 19px 12px; padding: 11px 0; background: #f8f7fc; border-radius: 10px; display: grid; grid-template-columns: repeat(3, 1fr); }
 .stats-strip > div { min-width: 0; display: grid; padding: 3px 12px; gap: 4px; border-right: 1px solid #eae8f5; }
 .stats-strip > div:last-child { border: 0; }
-.stats-strip span { color: var(--muted); font-size: 12px; }
+.stats-strip span, .stats-strip small { color: var(--muted); font-size: 12px; }
 .stats-strip strong { color: #2c274e; overflow-wrap: anywhere; font-size: 18px; font-variant-numeric: tabular-nums; }
 .info-panel { padding-bottom: 15px; }
 .explanation-list { margin: 0 19px 14px; padding-left: 17px; color: #414963; font-size: 14px; line-height: 1.65; }

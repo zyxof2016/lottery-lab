@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Archive, BarChart3, Download, FlaskConical, Info, LockKeyhole, ScanSearch } from 'lucide-react'
 import { PageIntro, TicketRows, type Navigate } from './pages'
-import { Balls, dateLabel, Empty, formOptions, FormSelect, fullTime, games, money, PanelHeading, roleLabels, roles, singleForm, Status, StructureSummary, useRemote } from './shared'
+import { Balls, dateLabel, Empty, formOptions, FormSelect, fullTime, games, money, PanelHeading, PlaySelect, roleLabels, roles, singleForm, Status, StructureSummary, useRemote } from './shared'
 import type { ArchiveDetail, ArchiveRow, Comparison, Form, Game, GameOverview, Role } from './types'
 
 type Props = { game: Game; overview?: GameOverview; version: string; navigate: Navigate }
@@ -15,6 +15,7 @@ export function ArchivesPage({ game, overview, version, issue, navigate, notice 
   const [preferredForm, setForm] = useState<Form>('single')
   const detail = record.data
   const capture = detail?.archive.capture
+  const archivedPlays = overview?.plays.filter(option => capture?.plans.some(item => item.play === option.id))
   const forms = capture?.plans.filter(item => item.play === play && item.role === 'primary')
     .map(item => item.structure ? { id: item.form, label: item.structure.label } : singleForm) || [singleForm]
   const form = forms.some(item => item.id === preferredForm) ? preferredForm : 'single'
@@ -47,9 +48,7 @@ export function ArchivesPage({ game, overview, version, issue, navigate, notice 
           <PanelHeading title={'第 ' + capture.issue.issue + ' 期'} meta={'冻结于 ' + fullTime(capture.frozenAt) + ' · 第 ' + capture.inputIssue + ' 期数据截止'}
             action={<button type="button" className="secondary" onClick={download}><Download size={16} />导出档案</button>} />
           <div className="archive-setting">
-            <label><span>玩法</span><select value={play} aria-label="档案玩法" onChange={event => setPlay(event.target.value)}>{
-              [...new Set(capture.plans.map(item => item.play))].map(value => <option value={value} key={value}>{overview?.plays.find(item => item.id === value)?.label || value}</option>)
-            }</select></label>
+            <PlaySelect game={game} options={archivedPlays} value={play} onChange={setPlay} />
             <FormSelect forms={forms} value={form} onChange={setForm} />
             <label><span>策略</span><select value={role} aria-label="档案策略" onChange={event => setRole(event.target.value as Role)}>{roles.map(value => <option key={value} value={value}>{roleLabels[value]}</option>)}</select></label>
             <Status type={!result ? (detail.draw ? 'excluded' : 'frozen') : result.prize != null ? 'settled' : 'prizes'} />
@@ -96,7 +95,7 @@ export function ReviewPage({ game, overview, version, navigate }: Props) {
         <button type="button" aria-pressed={!historical} className={historical ? '' : 'active'} onClick={() => setHistorical(false)}>留档实绩</button>
         <button type="button" aria-pressed={historical} className={historical ? 'active' : ''} onClick={() => setHistorical(true)}>历史回放</button>
       </div></div>
-      <label><span>玩法</span><select value={play} aria-label="复盘玩法" onChange={event => setPlay(event.target.value)}>{overview?.plays.map(row => <option value={row.id} key={row.id}>{row.label}</option>) || <option value={play}>当前玩法</option>}</select></label>
+      <PlaySelect game={game} options={overview?.plays} value={play} onChange={setPlay} />
       <FormSelect forms={forms} value={form} onChange={setForm} />
       <label><span>期次范围</span><select aria-label="期次范围" value={limit} onChange={event => setLimit(Number(event.target.value))}>{[10, 20, 40].map(n => <option value={n} key={n}>最近 {n} 期</option>)}</select></label>
     </div>

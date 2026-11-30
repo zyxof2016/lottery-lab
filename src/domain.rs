@@ -92,8 +92,8 @@ impl Game {
                 vec![("standard".into(), "基本单式".into())]
             }
             Self::Dlt => vec![
-                ("standard".into(), "基本单式".into()),
-                ("add".into(), "追加单式".into()),
+                ("standard".into(), "基本投注".into()),
+                ("add".into(), "追加投注".into()),
             ],
             Self::Fc3d | Self::Pl3 => vec![
                 ("direct".into(), "直选".into()),

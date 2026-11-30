@@ -5,7 +5,7 @@ import {
 } from 'lucide-react'
 import {
   Balls, dateLabel, Empty, formatDate, frequencies, fullTime, formOptions, FormSelect, GameMark, games, GameTabs,
-  money, pad, PanelHeading, roleLabels, roles, Status, StructureSummary, timeLabel, uniqueCount, useRemote, type TrendZone,
+  money, pad, PanelHeading, PlaySelect, roleLabels, roles, Status, StructureSummary, timeLabel, uniqueCount, useRemote, type TrendZone,
 } from './shared'
 import type { Draw, Form, Game, GameOverview, Overview, Page, Plan, PlanResult, Preview, Role } from './types'
 
@@ -109,12 +109,6 @@ export function TicketRows({ game, plan, result, limit, winning }: { game: Game;
   </div>
 }
 
-function PlaySelect({ overview, value, onChange }: { overview?: GameOverview; value: string; onChange: (value: string) => void }) {
-  return <select value={value} onChange={event => onChange(event.target.value)} aria-label="玩法">
-    {overview?.plays.map(play => <option key={play.id} value={play.id}>{play.label}</option>) || <option value={value}>当前玩法</option>}
-  </select>
-}
-
 export function PlanPage({ game, overview, version, navigate, notice }: Common & { overview?: GameOverview; notice: (text: string) => void }) {
   const [play, setPlay] = useState(games[game].defaultPlay)
   const [count, setCount] = useState(8)
@@ -125,13 +119,17 @@ export function PlanPage({ game, overview, version, navigate, notice }: Common &
   const resource = useRemote<Preview | null>('/api/preview?game=' + game + '&play=' + play + '&form=' + form + '&count=' + (form === 'single' ? count : 8) + '&role=' + role, version)
   const preview = resource.data
   const plan = preview?.plan
+  const playLabel = overview && overview.plays.length > 1
+    ? overview.plays.find(option => option.id === plan?.play)?.label
+    : undefined
 
   async function copy() {
     if (!plan || !preview) return
     const zones = plan.structure?.zones.map(zone => zone.label + ' ' +
       (zone.fixed.length ? '胆码 ' + zone.fixed.map(n => pad(n, game)).join(' ') + ' · 拖码 ' : '') +
       zone.pool.map(n => pad(n, game)).join(' ')) || []
-    const text = [games[game].label + ' 第 ' + preview.issue.issue + ' 期 · ' + (plan.structure?.label || '单式') + ' · ' + plan.name,
+    const title = [games[game].label + ' 第 ' + preview.issue.issue + ' 期', playLabel, plan.structure?.label || '单式', plan.name].filter(Boolean).join(' · ')
+    const text = [title,
       plan.tickets.length + ' 注 · 模拟成本 ' + money(plan.cost),
       ...zones,
       ...plan.tickets.map((ticket, i) => (i + 1) + '. ' + ticket.main.map(n => pad(n, game)).join(' ') + (ticket.extra.length ? ' + ' + ticket.extra.map(n => pad(n, game)).join(' ') : ''))].join('\n')
@@ -144,19 +142,19 @@ export function PlanPage({ game, overview, version, navigate, notice }: Common &
   }
 
   return <>
-    <PageIntro title="推荐方案" description="选择玩法、票型和策略，查看号码池、展开注数和模拟成本。" game={game} navigate={navigate} page="plan" />
+    <PageIntro title="推荐方案" description="选择票型和策略，查看号码池和模拟成本。" game={game} navigate={navigate} page="plan" />
     <div className="panel control-strip">
-      <label><span>玩法</span><PlaySelect overview={overview} value={play} onChange={setPlay} /></label>
+      <PlaySelect game={game} options={overview?.plays} value={play} onChange={setPlay} />
       <FormSelect forms={forms} value={form} onChange={setForm} />
       {form === "single" && <div><span>注数</span><div className="segmented" aria-label="选择注数">{[4, 8, 12].map(n => <button type="button" key={n} onClick={() => setCount(n)} className={n === count ? 'active' : ''} aria-pressed={n === count}>{n} 注</button>)}</div></div>}
       <label><span>策略</span><select value={role} aria-label="策略" onChange={event => setRole(event.target.value as Role)}>{roles.map(item => <option value={item} key={item}>{roleLabels[item]}</option>)}</select></label>
     </div>
     {plan && preview ? <div className="detail-grid">
       <section className="panel full-plan">
-        <PanelHeading title={plan.name} meta={'第 ' + preview.issue.issue + ' 期 · ' + dateLabel(preview.issue.date) + ' ' + timeLabel(preview.issue.drawAt)} action={<Status type={preview.frozen ? 'frozen' : 'preview'} />} />
+        <PanelHeading title={plan.name} meta={['第 ' + preview.issue.issue + ' 期', dateLabel(preview.issue.date) + ' ' + timeLabel(preview.issue.drawAt), playLabel].filter(Boolean).join(' · ')} action={<Status type={preview.frozen ? 'frozen' : 'preview'} />} />
         <div className="stats-strip">
-          <div><span>模拟成本</span><strong>{money(plan.cost)}</strong></div>
-          <div><span>方案注数</span><strong>{plan.tickets.length} 注</strong></div>
+          <div><span>模拟成本</span><strong>{money(plan.cost)}</strong><small>{plan.tickets.length} 注 × {money(plan.cost / plan.tickets.length)}/注</small></div>
+          <div><span>{plan.form === 'single' ? '方案注数' : '展开注数'}</span><strong>{plan.tickets.length} 注</strong></div>
           <div><span>{games[game].positions.length ? '覆盖的不同数字' : '主区覆盖'}</span><strong>{uniqueCount(plan.tickets, 'main')} 个</strong></div>
         </div>
         {plan.structure && <StructureSummary structure={plan.structure} game={game} />}
