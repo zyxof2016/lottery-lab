@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 pub struct Calculation {
     draw: RecordedDraw,
     count: usize,
+    multiplier: u8,
     cost: Money,
     wins: usize,
     total_prize: Option<Money>,
@@ -42,8 +43,10 @@ pub fn calculate(
     form: Form,
     schema: &EntrySchema,
     entry: Vec<EntryNumbers>,
+    multiplier: u8,
     draw: RecordedDraw,
 ) -> anyhow::Result<Calculation> {
+    anyhow::ensure!((1..=99).contains(&multiplier), "倍数须为 1 至 99 的整数。");
     let game = draw.draw.game;
     let tickets = schema.tickets(game, form, entry)?;
     let mut wins = 0;
@@ -62,6 +65,7 @@ pub fn calculate(
                 });
                 total.count += 1;
                 if let Some(value) = outcome.prize {
+                    let value = value * Money::from(multiplier);
                     total.known += value;
                     known_prize += value;
                 } else {
@@ -83,7 +87,8 @@ pub fn calculate(
     Ok(Calculation {
         draw,
         count,
-        cost: count as Money * schema.unit_cost,
+        multiplier,
+        cost: count as Money * schema.unit_cost * Money::from(multiplier),
         wins,
         total_prize: (pending == 0).then_some(known_prize),
         known_prize,
@@ -261,7 +266,7 @@ mod tests {
             observed_at: Utc::now(),
         };
 
-        let result = calculate("add", form, &schema, entry(), row.clone())?;
+        let result = calculate("add", form, &schema, entry(), 1, row.clone())?;
         assert_eq!((result.count, result.wins, result.cost), (6, 6, 1800));
         assert_eq!(
             (result.pending, result.known_prize, result.total_prize),
@@ -269,14 +274,17 @@ mod tests {
         );
         assert_eq!(result.grades[0].label, "一等奖");
         row.draw.prizes.insert("一等奖(追加)".into(), 400_000_000);
-        let result = calculate("add", form, &schema, entry(), row.clone())?;
-        assert_eq!(result.total_prize, Some(902_500_000));
+        let result = calculate("add", form, &schema, entry(), 2, row.clone())?;
+        assert_eq!((result.count, result.multiplier, result.cost), (6, 2, 3600));
+        assert_eq!(result.total_prize, Some(1_805_000_000));
+        assert_eq!(result.grades[0].known, 1_800_000_000);
+        assert!(calculate("add", form, &schema, entry(), 0, row.clone()).is_err());
         assert_eq!(guide(game, "add", Some(&row.draw)).tiers.len(), 7);
 
         row.draw.issue = "26013".into();
         row.draw.prizes.insert("四等奖".into(), 30_000);
         assert_eq!(guide(game, "add", Some(&row.draw)).tiers.len(), 9);
-        let result = calculate("add", form, &schema, entry(), row)?;
+        let result = calculate("add", form, &schema, entry(), 1, row)?;
         assert_eq!(result.total_prize, Some(900_150_000));
         assert_eq!(result.grades[1].label, "四等奖");
         Ok(())

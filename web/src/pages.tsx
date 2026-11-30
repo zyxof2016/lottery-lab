@@ -198,18 +198,18 @@ export function DrawsPage({ game, overview, version, navigate }: Common & { over
       <PanelHeading title={games[game].label + '开奖'} meta={overview?.source || '官方数据'}
         action={<label className="search-box"><Search size={17} /><input type="search" placeholder="按期号或日期查询" aria-label="按期号或日期查询" value={search} onChange={event => { setSearch(event.target.value); setVisible(12) }} /></label>} />
       {rows.length ? <div className="draw-history">
-        {rows.slice(0, visible).map(row => <details key={row.issue} className="draw-history-row">
-          <summary><div className="draw-period"><strong>第 {row.issue} 期</strong><span>{dateLabel(row.date)}</span></div><Balls game={game} ticket={row} limit={game === 'kl8' ? 10 : undefined} /><ChevronDown size={17} className="ticket-chevron" /></summary>
-          <div className="draw-history-detail">
-            {game === 'kl8' && <Balls game={game} ticket={row} />}
-            <div className="tag-line"><span>数据修订 {row.revision}</span><span>入库 {fullTime(row.observedAt)}</span>{row.pool != null && <span>开奖后奖池 {money(row.pool)}</span>}</div>
-            {Object.keys(row.prizes).length > 0 && <div className="prize-grid">{Object.entries(row.prizes).map(([key, value]) => <div key={key}><span>{key.replace(/^x(\d+)z(\d+)$/, '选$1中$2')}</span><strong>{money(value)}</strong></div>)}</div>}
-            <div className="draw-history-actions">
+        {rows.slice(0, visible).map(row => <div key={row.issue} className="draw-history-item">
+          <details className="draw-history-row">
+            <summary><div className="draw-period"><strong>第 {row.issue} 期</strong><span>{dateLabel(row.date)}</span></div><Balls game={game} ticket={row} limit={game === 'kl8' ? 10 : undefined} /><ChevronDown size={17} className="ticket-chevron" /></summary>
+            <div className="draw-history-detail">
+              {game === 'kl8' && <Balls game={game} ticket={row} />}
+              <div className="tag-line"><span>数据修订 {row.revision}</span><span>入库 {fullTime(row.observedAt)}</span>{row.pool != null && <span>开奖后奖池 {money(row.pool)}</span>}</div>
+              {Object.keys(row.prizes).length > 0 && <div className="prize-grid">{Object.entries(row.prizes).map(([key, value]) => <div key={key}><span>{key.replace(/^x(\d+)z(\d+)$/, '选$1中$2')}</span><strong>{money(value)}</strong></div>)}</div>}
               <a className="text-button" href={row.source} target="_blank" rel="noreferrer">查看官方公告 <ExternalLink size={14} /></a>
-              <a className="text-button" href={'#/calculator/' + game + '/' + row.issue}><Calculator size={14} />按本期算奖</a>
             </div>
-          </div>
-        </details>)}
+          </details>
+          <a className="draw-calculate" href={'#/calculator/' + game + '/' + row.issue} aria-label={'第 ' + row.issue + ' 期算奖'}><Calculator size={14} />算奖</a>
+        </div>)}
         {visible < rows.length && <div className="panel-tail"><button type="button" className="secondary" onClick={() => setVisible(value => value + 12)}>加载更多（剩余 {rows.length - visible} 期）</button></div>}
       </div> : <Empty title={search ? '没有匹配的期次' : '暂无开奖数据'} loading={resource.loading} error={resource.error} />}
     </section>

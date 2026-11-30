@@ -125,6 +125,7 @@ struct CalculatorInput {
     #[serde(flatten)]
     options: CalculatorOptions,
     groups: Vec<EntryNumbers>,
+    multiplier: Option<u8>,
 }
 
 async fn overview(State(lab): State<Arc<Lab>>) -> ApiResult {
@@ -178,6 +179,7 @@ async fn calculate_prize(
             options.form.unwrap_or_default(),
             &schema,
             input.groups,
+            input.multiplier.unwrap_or(1),
             draw,
         )
     })
