@@ -1,6 +1,6 @@
 export type Game = 'ssq' | 'dlt' | 'fc3d' | 'kl8' | 'pl3' | 'pl5' | 'qxc' | 'qlc'
 export type Role = 'primary' | 'challenger' | 'baseline'
-export type Page = 'home' | 'plan' | 'draws' | 'trends' | 'archives' | 'review'
+export type Page = 'home' | 'plan' | 'draws' | 'calculator' | 'trends' | 'archives' | 'review'
 
 export type Form = 'single' | 'multiple' | 'multiple_front' | 'multiple_back' | 'multiple_both' | 'dantuo' | 'dantuo_front' | 'dantuo_back' | 'dantuo_both'
 export type FormOption = { id: Form; label: string }

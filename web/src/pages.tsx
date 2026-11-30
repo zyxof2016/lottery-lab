@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import {
-  BarChart3, ChevronDown, Clipboard, ExternalLink, FileText, History,
+  BarChart3, Calculator, ChevronDown, Clipboard, ExternalLink, FileText, History,
   Info, Layers3, LockKeyhole, Radar, ScanLine, Search, Sparkles,
 } from 'lucide-react'
 import {
@@ -204,7 +204,10 @@ export function DrawsPage({ game, overview, version, navigate }: Common & { over
             {game === 'kl8' && <Balls game={game} ticket={row} />}
             <div className="tag-line"><span>数据修订 {row.revision}</span><span>入库 {fullTime(row.observedAt)}</span>{row.pool != null && <span>开奖后奖池 {money(row.pool)}</span>}</div>
             {Object.keys(row.prizes).length > 0 && <div className="prize-grid">{Object.entries(row.prizes).map(([key, value]) => <div key={key}><span>{key.replace(/^x(\d+)z(\d+)$/, '选$1中$2')}</span><strong>{money(value)}</strong></div>)}</div>}
-            <a className="text-button" href={row.source} target="_blank" rel="noreferrer">查看官方公告 <ExternalLink size={14} /></a>
+            <div className="draw-history-actions">
+              <a className="text-button" href={row.source} target="_blank" rel="noreferrer">查看官方公告 <ExternalLink size={14} /></a>
+              <a className="text-button" href={'#/calculator/' + game + '/' + row.issue}><Calculator size={14} />按本期算奖</a>
+            </div>
           </div>
         </details>)}
         {visible < rows.length && <div className="panel-tail"><button type="button" className="secondary" onClick={() => setVisible(value => value + 12)}>加载更多（剩余 {rows.length - visible} 期）</button></div>}

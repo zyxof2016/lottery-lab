@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import {
-  Archive, CalendarDays, ChevronRight, FlaskConical, LayoutDashboard, LineChart,
+  Archive, Calculator, CalendarDays, ChevronRight, FlaskConical, LayoutDashboard, LineChart,
   ListChecks, Menu, RefreshCw, Sparkles, Wifi, X,
 } from 'lucide-react'
 import { api, GameMark, games, timeLabel } from './shared'
 import { Dashboard, DrawsPage, PlanPage, TrendsPage } from './pages'
+import { CalculatorPage } from './calculator'
 import { ArchivesPage, ReviewPage } from './review'
 import type { Game, Overview, Page } from './types'
 
@@ -12,6 +13,7 @@ const navigation = [
   { id: 'home', label: '工作台', icon: LayoutDashboard },
   { id: 'plan', label: '推荐方案', icon: Sparkles },
   { id: 'draws', label: '开奖历史', icon: CalendarDays },
+  { id: 'calculator', label: '算奖工具', icon: Calculator },
   { id: 'trends', label: '号码走势', icon: LineChart },
   { id: 'archives', label: '留档记录', icon: Archive },
   { id: 'review', label: '策略复盘', icon: ListChecks },
@@ -143,6 +145,7 @@ export function App() {
         {page === 'home' && <Dashboard game={game} selected={selected} overview={overview} now={now} version={version} navigate={navigate} />}
         {page === 'plan' && <PlanPage key={game} game={game} overview={selected} version={version} navigate={navigate} notice={setToast} />}
         {page === 'draws' && <DrawsPage key={game} game={game} overview={selected} version={version} navigate={navigate} />}
+        {page === 'calculator' && <CalculatorPage key={game + '/' + (issue || '')} game={game} issue={issue} overview={selected} version={version} navigate={navigate} />}
         {page === 'trends' && <TrendsPage key={game} game={game} version={version} navigate={navigate} />}
         {page === 'archives' && <ArchivesPage key={game} game={game} issue={issue} overview={selected} version={version} navigate={navigate} notice={setToast} />}
         {page === 'review' && <ReviewPage key={game} game={game} overview={selected} version={version} navigate={navigate} />}

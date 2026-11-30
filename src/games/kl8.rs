@@ -87,15 +87,19 @@ pub fn generate(request: &Request<'_>) -> Plan {
 pub fn settle(ticket: &Ticket, draw: &Draw) -> Outcome {
     let count = ticket.main.len();
     let hits = overlap(&ticket.main, &draw.main);
-    let minimum = [usize::MAX, 1, 2, 2, 2, 3, 3, 4, 4, 4, 5][count];
     let key = format!("x{count}z{hits}");
     let grade = format!("选{count}中{hits}");
     Outcome::new(
         hits,
         0,
-        (hits >= minimum || (hits == 0 && count >= 7)).then_some(&grade),
+        wins(count, hits).then_some(&grade),
         amount(&draw.prizes, &key),
     )
+}
+
+pub fn wins(pick: usize, hits: usize) -> bool {
+    let minimum = [usize::MAX, 1, 2, 2, 2, 3, 3, 4, 4, 4, 5][pick];
+    hits >= minimum || (hits == 0 && pick >= 7)
 }
 
 pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {

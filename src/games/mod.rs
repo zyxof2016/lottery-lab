@@ -1,14 +1,14 @@
 mod dlt;
 mod fc3d;
 pub mod forms;
-mod kl8;
+pub(crate) mod kl8;
 mod pl3;
 mod pl5;
 mod qlc;
 mod qxc;
 mod ssq;
 
-use crate::domain::{Diagnosis, Draw, Form, Game, Plan, PlanResult, Role, Ticket, Trace};
+use crate::domain::{Diagnosis, Draw, Form, Game, Outcome, Plan, PlanResult, Role, Ticket, Trace};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashSet};
 
@@ -88,20 +88,24 @@ pub fn generate(request: &Request<'_>) -> anyhow::Result<Plan> {
     })
 }
 
+pub fn settle_ticket(game: Game, play: &str, ticket: &Ticket, draw: &Draw) -> Outcome {
+    match game {
+        Game::Ssq => ssq::settle(ticket, draw),
+        Game::Dlt => dlt::settle(ticket, play, draw),
+        Game::Fc3d => fc3d::settle(ticket, play, draw),
+        Game::Kl8 => kl8::settle(ticket, draw),
+        Game::Qlc => qlc::settle(ticket, draw),
+        Game::Qxc => qxc::settle(ticket, draw),
+        Game::Pl5 => pl5::settle(ticket, draw),
+        Game::Pl3 => pl3::settle(ticket, play, draw),
+    }
+}
+
 pub fn settle(game: Game, plan: &Plan, draw: &Draw) -> PlanResult {
     let outcomes: Vec<_> = plan
         .tickets
         .iter()
-        .map(|ticket| match game {
-            Game::Ssq => ssq::settle(ticket, draw),
-            Game::Dlt => dlt::settle(ticket, &plan.play, draw),
-            Game::Fc3d => fc3d::settle(ticket, &plan.play, draw),
-            Game::Kl8 => kl8::settle(ticket, draw),
-            Game::Qlc => qlc::settle(ticket, draw),
-            Game::Qxc => qxc::settle(ticket, draw),
-            Game::Pl5 => pl5::settle(ticket, draw),
-            Game::Pl3 => pl3::settle(ticket, &plan.play, draw),
-        })
+        .map(|ticket| settle_ticket(game, &plan.play, ticket, draw))
         .collect();
 
     let best = outcomes

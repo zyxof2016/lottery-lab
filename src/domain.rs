@@ -352,7 +352,7 @@ pub struct TicketStructure {
     pub zones: Vec<NumberZone>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StructureKind {
     Sets,

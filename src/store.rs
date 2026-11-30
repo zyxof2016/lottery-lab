@@ -216,6 +216,13 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    pub fn draw(&self, game: Game, issue: &str) -> anyhow::Result<Option<RecordedDraw>> {
+        Ok(self.0.query_row(
+            "SELECT revision, observed_at, payload FROM draws WHERE game = ? AND issue = ? ORDER BY revision DESC LIMIT 1",
+            params![game.code(), issue], read_draw,
+        ).optional()?)
+    }
+
     pub fn archive(&self, game: Game, issue: &str) -> anyhow::Result<Option<ArchiveDetail>> {
         let archive: Option<Archive> = self
             .0
@@ -233,10 +240,7 @@ impl Store {
         let Some(archive) = archive else {
             return Ok(None);
         };
-        let draw = self.0.query_row(
-            "SELECT revision, observed_at, payload FROM draws WHERE game = ? AND issue = ? ORDER BY revision DESC LIMIT 1",
-            params![game.code(), issue], read_draw,
-        ).optional()?;
+        let draw = self.draw(game, issue)?;
         let results =
             if let Some(draw) = &draw {
                 self.0.query_row(

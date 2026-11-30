@@ -1,3 +1,4 @@
+mod calculator;
 mod domain;
 mod games;
 mod official;
@@ -13,6 +14,7 @@ use axum::{
 };
 use chrono::Utc;
 use domain::{Form, Game, Role};
+use games::forms::manual::{self, EntryNumbers};
 use serde::Deserialize;
 use serde_json::json;
 use service::Lab;
@@ -34,6 +36,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/health", get(|| async { Json(json!({"ok": true})) }))
         .route("/overview", get(overview))
         .route("/draws", get(draws))
+        .route("/calculator", get(calculator_options).post(calculate_prize))
         .route("/preview", get(preview))
         .route("/archives", get(archives))
         .route("/archives/{game}/{issue}", get(archive))
@@ -96,6 +99,34 @@ struct CompareQuery {
     limit: Option<usize>,
 }
 
+#[derive(Deserialize)]
+struct CalculatorOptions {
+    game: Game,
+    play: Option<String>,
+    form: Option<Form>,
+    issue: Option<String>,
+}
+
+impl CalculatorOptions {
+    fn play(&self) -> &str {
+        self.play
+            .as_deref()
+            .unwrap_or_else(|| self.game.default_play())
+    }
+
+    fn schema(&self) -> Result<manual::EntrySchema, ApiError> {
+        manual::schema(self.game, self.play(), self.form.unwrap_or_default())
+            .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))
+    }
+}
+
+#[derive(Deserialize)]
+struct CalculatorInput {
+    #[serde(flatten)]
+    options: CalculatorOptions,
+    groups: Vec<EntryNumbers>,
+}
+
 async fn overview(State(lab): State<Arc<Lab>>) -> ApiResult {
     Ok(Json(lab.overview(Utc::now())?).into_response())
 }
@@ -105,6 +136,55 @@ async fn draws(State(lab): State<Arc<Lab>>, Query(query): Query<GameQuery>) -> A
         .store()?
         .history(query.game, query.limit.unwrap_or(30).clamp(1, 120))?;
     Ok(Json(rows).into_response())
+}
+
+async fn calculator_options(
+    State(lab): State<Arc<Lab>>,
+    Query(options): Query<CalculatorOptions>,
+) -> ApiResult {
+    let schema = options.schema()?;
+    let draw = match &options.issue {
+        Some(issue) => Some(calculator_draw(&lab, options.game, issue)?),
+        None => None,
+    };
+    let guide = calculator::guide(
+        options.game,
+        options.play(),
+        draw.as_ref().map(|row| &row.draw),
+    );
+    Ok(Json(json!({ "schema": schema, "guide": guide, "draw": draw })).into_response())
+}
+
+fn calculator_draw(lab: &Lab, game: Game, issue: &str) -> Result<store::RecordedDraw, ApiError> {
+    lab.store()?
+        .draw(game, issue)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "未找到该期官方开奖。".into()))
+}
+
+async fn calculate_prize(
+    State(lab): State<Arc<Lab>>,
+    Json(input): Json<CalculatorInput>,
+) -> ApiResult {
+    let options = input.options;
+    let schema = options.schema()?;
+    let issue = options
+        .issue
+        .as_deref()
+        .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "请选择开奖期次。".into()))?;
+    let draw = calculator_draw(&lab, options.game, issue)?;
+    let result = tokio::task::spawn_blocking(move || {
+        calculator::calculate(
+            options.play(),
+            options.form.unwrap_or_default(),
+            &schema,
+            input.groups,
+            draw,
+        )
+    })
+    .await
+    .map_err(anyhow::Error::from)?
+    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
+    Ok(Json(result).into_response())
 }
 
 async fn preview(State(lab): State<Arc<Lab>>, Query(query): Query<PlanQuery>) -> ApiResult {

@@ -5,6 +5,8 @@ use crate::domain::{
 };
 use std::collections::BTreeSet;
 
+pub mod manual;
+
 pub fn options(game: Game, play: &str) -> Vec<(Form, &'static str)> {
     use Form::*;
     let mut choices = vec![(Single, "单式")];
@@ -354,6 +356,15 @@ fn expand(game: Game, structure: &TicketStructure) -> Vec<Ticket> {
                 Ticket::new(digits, extra)
             })
             .collect(),
+        Group3 if zone.fixed.len() == 2 && zone.fixed[0] == zone.fixed[1] => zone
+            .pool
+            .iter()
+            .map(|&other| {
+                let mut digits = vec![zone.fixed[0], zone.fixed[0], other];
+                digits.sort_unstable();
+                Ticket::new(digits, vec![])
+            })
+            .collect(),
         Group3 => group(zone)
             .into_iter()
             .flat_map(|pair| {
@@ -368,10 +379,22 @@ fn expand(game: Game, structure: &TicketStructure) -> Vec<Ticket> {
             .map(|digits| Ticket::new(digits, vec![]))
             .collect(),
         OrderedDantuo => {
-            let allowed: Vec<_> = zone.fixed.iter().chain(&zone.pool).copied().collect();
+            let mut seen = BTreeSet::new();
+            let allowed: Vec<_> = zone
+                .fixed
+                .iter()
+                .chain(&zone.pool)
+                .copied()
+                .filter(|&n| seen.insert(n))
+                .collect();
             cartesian(std::iter::repeat_n(allowed.as_slice(), 3))
                 .into_iter()
-                .filter(|digits| zone.fixed.iter().all(|n| digits.contains(n)))
+                .filter(|digits| {
+                    zone.fixed.iter().enumerate().all(|(i, banker)| {
+                        digits.iter().filter(|n| *n == banker).count()
+                            > zone.fixed[..i].iter().filter(|n| *n == banker).count()
+                    })
+                })
                 .map(|digits| Ticket::new(digits, vec![]))
                 .collect()
         }
