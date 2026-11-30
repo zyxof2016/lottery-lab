@@ -1,5 +1,5 @@
 use crate::{
-    domain::{Capture, Draw, Game, Issue, Plan, PlanResult, Role, digest},
+    domain::{Capture, Draw, Form, Game, Issue, Plan, PlanResult, Role, digest},
     games::{self, ARCHIVE_TICKETS, Request},
     official::Official,
     store::{RecordedDraw, Store},
@@ -222,7 +222,13 @@ impl Lab {
                 plays: game
                     .plays()
                     .into_iter()
-                    .map(|(id, label)| PlayOption { id, label })
+                    .map(|(id, label)| {
+                        let forms = games::forms::options(game, &id)
+                            .into_iter()
+                            .map(|(id, label)| FormOption { id, label })
+                            .collect();
+                        PlayOption { id, label, forms }
+                    })
                     .collect(),
                 default_play: game.default_play(),
                 draw_count: store.draw_count(game)?,
@@ -237,6 +243,7 @@ impl Lab {
         &self,
         game: Game,
         play: &str,
+        form: Form,
         count: usize,
         role: Role,
     ) -> anyhow::Result<Option<Preview>> {
@@ -245,14 +252,14 @@ impl Lab {
             return Ok(None);
         };
         let issue = self.calendar.next(latest).context("没有可用的下一期日程")?;
-        if count == ARCHIVE_TICKETS
+        if (count == ARCHIVE_TICKETS || form != Form::Single)
             && let Some(detail) = self.store()?.archive(game, &issue.issue)?
         {
             let capture = detail.archive.capture;
             if let Some(plan) = capture
                 .plans
                 .into_iter()
-                .find(|plan| plan.play == play && plan.role == role)
+                .find(|plan| plan.play == play && plan.form == form && plan.role == role)
             {
                 return Ok(Some(Preview {
                     input_issue: capture.input_issue,
@@ -262,14 +269,17 @@ impl Lab {
                 }));
             }
         }
-        let plan = games::generate(&Request {
-            game,
-            issue: &issue.issue,
-            play,
-            count,
-            role,
-            history: &history,
-        })?;
+        let plan = games::forms::generate_form(
+            &Request {
+                game,
+                issue: &issue.issue,
+                play,
+                count,
+                role,
+                history: &history,
+            },
+            form,
+        )?;
         Ok(Some(Preview {
             input_issue: latest.issue.clone(),
             issue,
@@ -312,15 +322,20 @@ impl Lab {
 
         let mut plans = Vec::new();
         for (play, _) in game.plays() {
-            for role in Role::ALL {
-                plans.push(games::generate(&Request {
-                    game,
-                    issue: &issue.issue,
-                    play: &play,
-                    count: ARCHIVE_TICKETS,
-                    role,
-                    history: &history,
-                })?);
+            for (form, _) in games::forms::options(game, &play) {
+                for role in Role::ALL {
+                    plans.push(games::forms::generate_form(
+                        &Request {
+                            game,
+                            issue: &issue.issue,
+                            play: &play,
+                            count: ARCHIVE_TICKETS,
+                            role,
+                            history: &history,
+                        },
+                        form,
+                    )?);
+                }
             }
         }
         let rule_version = game.version(&issue.issue).into();
@@ -351,12 +366,19 @@ impl Lab {
         &self,
         game: Game,
         play: &str,
+        form: Form,
         historical: bool,
         limit: usize,
     ) -> anyhow::Result<Comparison> {
         anyhow::ensure!(
             game.plays().iter().any(|(id, _)| id == play),
             "该彩种不支持这个玩法"
+        );
+        anyhow::ensure!(
+            games::forms::options(game, play)
+                .iter()
+                .any(|(id, _)| *id == form),
+            "该玩法不支持这个票型"
         );
         let mut rows = Vec::new();
         if historical {
@@ -367,14 +389,17 @@ impl Lab {
                 let results = Role::ALL
                     .into_iter()
                     .map(|role| {
-                        let plan = games::generate(&Request {
-                            game,
-                            issue: &draw.issue,
-                            play,
-                            count: ARCHIVE_TICKETS,
-                            role,
-                            history: &history[..index],
-                        })?;
+                        let plan = games::forms::generate_form(
+                            &Request {
+                                game,
+                                issue: &draw.issue,
+                                play,
+                                count: ARCHIVE_TICKETS,
+                                role,
+                                history: &history[..index],
+                            },
+                            form,
+                        )?;
                         Ok(games::settle(game, &plan, draw))
                     })
                     .collect::<anyhow::Result<Vec<_>>>()?;
@@ -390,7 +415,7 @@ impl Lab {
                 let results: Vec<_> = detail
                     .results
                     .into_iter()
-                    .filter(|result| result.play == play)
+                    .filter(|result| result.play == play && result.form == form)
                     .collect();
                 if results.len() == 3 {
                     rows.push(ComparisonRow::new(&draw.draw, results));
@@ -456,6 +481,13 @@ pub struct GameOverview {
 struct PlayOption {
     id: String,
     label: String,
+    forms: Vec<FormOption>,
+}
+
+#[derive(Serialize)]
+struct FormOption {
+    id: Form,
+    label: &'static str,
 }
 
 #[derive(Serialize)]
@@ -499,6 +531,7 @@ impl ComparisonRow {
                     cost: result.cost,
                     prize: result.prize,
                     best_main: result.best_main,
+                    ticket_count: result.outcomes.len(),
                 })
                 .collect(),
         }
@@ -514,6 +547,7 @@ struct ComparisonValue {
     cost: u64,
     prize: Option<u64>,
     best_main: usize,
+    ticket_count: usize,
 }
 
 #[derive(Serialize)]
@@ -625,15 +659,36 @@ mod tests {
         lab.freeze_due(|| next.freeze_at)?;
 
         let preview = lab
-            .preview(game, game.default_play(), ARCHIVE_TICKETS, Role::Primary)?
+            .preview(
+                game,
+                game.default_play(),
+                Form::Single,
+                ARCHIVE_TICKETS,
+                Role::Primary,
+            )?
             .unwrap();
         assert!(preview.frozen);
+        let dantuo = lab
+            .preview(
+                game,
+                game.default_play(),
+                Form::DantuoBoth,
+                ARCHIVE_TICKETS,
+                Role::Primary,
+            )?
+            .unwrap();
+        assert!(dantuo.frozen);
+        assert_eq!(dantuo.plan.tickets.len(), 8);
+        assert!(dantuo.plan.structure.is_some());
         let snapshot = lab.store()?.archive(game, &next.issue)?.unwrap();
         assert_eq!(
             snapshot.archive.capture.input_revisions.get("2026137"),
             Some(&1)
         );
-        assert_eq!(snapshot.archive.capture.plans.len(), 3);
+        assert_eq!(
+            snapshot.archive.capture.plans.len(),
+            3 * games::forms::options(game, game.default_play()).len()
+        );
         assert_eq!(lab.store()?.archive_count(Game::Dlt)?, 0);
 
         let ticket = &preview.plan.tickets[0];
@@ -645,12 +700,20 @@ mod tests {
             ..prior
         };
         lab.store()?.ingest(&[result], next.draw_at)?;
-        let live = lab.compare(game, game.default_play(), false, 20)?;
+        let live = lab.compare(game, game.default_play(), Form::Single, false, 20)?;
         assert_eq!(live.qualified, 1);
         assert_eq!(live.metrics.len(), 3);
         assert_eq!(live.metrics[0].win_issues, 1);
+        let structured = lab.compare(game, game.default_play(), Form::DantuoBoth, false, 20)?;
+        assert_eq!(structured.rows.len(), 1);
         assert!(
-            lab.compare(game, game.default_play(), true, 20)?
+            structured.rows[0]
+                .results
+                .iter()
+                .all(|result| result.ticket_count == 8 && result.cost == 1600)
+        );
+        assert!(
+            lab.compare(game, game.default_play(), Form::Single, true, 20)?
                 .rows
                 .is_empty()
         );
@@ -724,7 +787,7 @@ mod tests {
             lab.freeze_game(game, || issue.freeze_at)?;
             let play = game.default_play();
             let preview = lab
-                .preview(game, play, ARCHIVE_TICKETS, Role::Primary)?
+                .preview(game, play, Form::Single, ARCHIVE_TICKETS, Role::Primary)?
                 .unwrap();
             assert!(preview.frozen);
             let ticket = &preview.plan.tickets[0];

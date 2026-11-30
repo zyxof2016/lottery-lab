@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { AlertCircle, CalendarClock, CheckCircle2, FolderOpen, LoaderCircle } from 'lucide-react'
-import type { Draw, Game, GameOverview, Role, Ticket } from './types'
+import type { Draw, Form, FormOption, Game, GameOverview, Role, Ticket, TicketStructure } from './types'
 
 export type TrendZone = 'main' | 'extra' | 'special' | 'p0' | 'p1' | 'p2' | 'p3' | 'p4' | 'p5'
 
@@ -157,4 +157,36 @@ export function frequencies(history: Draw[], game: Game, zone: TrendZone) {
     const first = hits.indexOf(true)
     return { number, hits: hits.filter(Boolean).length, gap: first < 0 ? hits.length : first }
   })
+}
+
+
+export const singleForm: FormOption = { id: 'single', label: '单式' }
+
+export function formOptions(overview: GameOverview | undefined, play: string) {
+  return overview?.plays.find(option => option.id === play)?.forms || [singleForm]
+}
+
+export function FormSelect({ forms, value, onChange }: { forms: FormOption[]; value: Form; onChange: (value: Form) => void }) {
+  return <label><span>票型</span><select aria-label="票型" value={value} onChange={event => onChange(event.target.value as Form)}>
+    {forms.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+  </select></label>
+}
+
+export function StructureSummary({ structure, game }: { structure: TicketStructure; game: Game }) {
+  return <section className="ticket-structure" aria-label="票型号码">
+    <h3>{structure.label}</h3>
+    <div className="structure-zones">
+      {structure.zones.map(zone => <div className="structure-zone" key={zone.label}>
+        <strong>{zone.label}</strong>
+        {!!zone.fixed.length && <div className="structure-line">
+          <span>胆码</span><div className="structure-numbers bankers">{zone.fixed.map(n => <b key={n}>{pad(n, game)}</b>)}</div>
+        </div>}
+        <div className="structure-line">
+          {structure.kind !== 'positions' && <span>{zone.fixed.length ? '拖码' : '号码'}</span>}
+          <div className="structure-numbers">{zone.pool.map(n => <b key={n}>{pad(n, game)}</b>)}</div>
+        </div>
+        {!!zone.fixed.length && zone.take > 0 && <small>每注从拖码中取 {zone.take} 个</small>}
+      </div>)}
+    </div>
+  </section>
 }

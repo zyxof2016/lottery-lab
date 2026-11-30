@@ -4,10 +4,10 @@ import {
   Info, Layers3, LockKeyhole, Radar, ScanLine, Search, Sparkles,
 } from 'lucide-react'
 import {
-  Balls, dateLabel, Empty, formatDate, frequencies, fullTime, GameMark, games, GameTabs,
-  money, pad, PanelHeading, roleLabels, roles, Status, timeLabel, uniqueCount, useRemote, type TrendZone,
+  Balls, dateLabel, Empty, formatDate, frequencies, fullTime, formOptions, FormSelect, GameMark, games, GameTabs,
+  money, pad, PanelHeading, roleLabels, roles, Status, StructureSummary, timeLabel, uniqueCount, useRemote, type TrendZone,
 } from './shared'
-import type { Draw, Game, GameOverview, Overview, Page, Plan, PlanResult, Preview, Role } from './types'
+import type { Draw, Form, Game, GameOverview, Overview, Page, Plan, PlanResult, Preview, Role } from './types'
 
 export type Navigate = (page: Page, game?: Game, issue?: string) => void
 type Common = { game: Game; version: string; navigate: Navigate }
@@ -119,13 +119,21 @@ export function PlanPage({ game, overview, version, navigate, notice }: Common &
   const [play, setPlay] = useState(games[game].defaultPlay)
   const [count, setCount] = useState(8)
   const [role, setRole] = useState<Role>('primary')
-  const resource = useRemote<Preview | null>('/api/preview?game=' + game + '&play=' + play + '&count=' + count + '&role=' + role, version)
+  const [preferredForm, setForm] = useState<Form>('single')
+  const forms = formOptions(overview, play)
+  const form = forms.some(item => item.id === preferredForm) ? preferredForm : 'single'
+  const resource = useRemote<Preview | null>('/api/preview?game=' + game + '&play=' + play + '&form=' + form + '&count=' + (form === 'single' ? count : 8) + '&role=' + role, version)
   const preview = resource.data
   const plan = preview?.plan
 
   async function copy() {
     if (!plan || !preview) return
-    const text = [games[game].label + ' 第 ' + preview.issue.issue + ' 期 · ' + plan.name,
+    const zones = plan.structure?.zones.map(zone => zone.label + ' ' +
+      (zone.fixed.length ? '胆码 ' + zone.fixed.map(n => pad(n, game)).join(' ') + ' · 拖码 ' : '') +
+      zone.pool.map(n => pad(n, game)).join(' ')) || []
+    const text = [games[game].label + ' 第 ' + preview.issue.issue + ' 期 · ' + (plan.structure?.label || '单式') + ' · ' + plan.name,
+      plan.tickets.length + ' 注 · 模拟成本 ' + money(plan.cost),
+      ...zones,
       ...plan.tickets.map((ticket, i) => (i + 1) + '. ' + ticket.main.map(n => pad(n, game)).join(' ') + (ticket.extra.length ? ' + ' + ticket.extra.map(n => pad(n, game)).join(' ') : ''))].join('\n')
     try {
       await navigator.clipboard.writeText(text)
@@ -136,10 +144,11 @@ export function PlanPage({ game, overview, version, navigate, notice }: Common &
   }
 
   return <>
-    <PageIntro title="推荐方案" description="选择玩法、注数和策略，查看每一注是如何选出的。" game={game} navigate={navigate} page="plan" />
+    <PageIntro title="推荐方案" description="选择玩法、票型和策略，查看号码池、展开注数和模拟成本。" game={game} navigate={navigate} page="plan" />
     <div className="panel control-strip">
       <label><span>玩法</span><PlaySelect overview={overview} value={play} onChange={setPlay} /></label>
-      <div><span>注数</span><div className="segmented" aria-label="选择注数">{[4, 8, 12].map(n => <button type="button" key={n} onClick={() => setCount(n)} className={n === count ? 'active' : ''} aria-pressed={n === count}>{n} 注</button>)}</div></div>
+      <FormSelect forms={forms} value={form} onChange={setForm} />
+      {form === "single" && <div><span>注数</span><div className="segmented" aria-label="选择注数">{[4, 8, 12].map(n => <button type="button" key={n} onClick={() => setCount(n)} className={n === count ? 'active' : ''} aria-pressed={n === count}>{n} 注</button>)}</div></div>}
       <label><span>策略</span><select value={role} aria-label="策略" onChange={event => setRole(event.target.value as Role)}>{roles.map(item => <option value={item} key={item}>{roleLabels[item]}</option>)}</select></label>
     </div>
     {plan && preview ? <div className="detail-grid">
@@ -150,6 +159,7 @@ export function PlanPage({ game, overview, version, navigate, notice }: Common &
           <div><span>方案注数</span><strong>{plan.tickets.length} 注</strong></div>
           <div><span>{games[game].positions.length ? '覆盖的不同数字' : '主区覆盖'}</span><strong>{uniqueCount(plan.tickets, 'main')} 个</strong></div>
         </div>
+        {plan.structure && <StructureSummary structure={plan.structure} game={game} />}
         <TicketRows game={game} plan={plan} />
         <div className="panel-tail split">
           <button type="button" className="secondary" onClick={copy}><Clipboard size={16} />复制票组</button>
@@ -170,7 +180,7 @@ export function PlanPage({ game, overview, version, navigate, notice }: Common &
         </section>
         <section className="panel info-panel archive-help">
           <PanelHeading title="自动留档" action={<span className="feature-icon neutral"><LockKeyhole size={18} /></span>} />
-          <p>计划在 {fullTime(preview.issue.freezeAt)} 冻结每个玩法的 8 注主策略、实验策略和随机对照，开奖后按原票组结算。</p>
+          <p>计划在 {fullTime(preview.issue.freezeAt)} 冻结各玩法和票型的主策略、实验策略和随机对照。单式每组 8 注，其余票型按实际展开的票组结算。</p>
           <button type="button" className="text-button" onClick={() => navigate('archives', game)}>浏览留档记录</button>
         </section>
       </div>

@@ -1,5 +1,6 @@
 mod dlt;
 mod fc3d;
+pub mod forms;
 mod kl8;
 mod pl3;
 mod pl5;
@@ -7,7 +8,7 @@ mod qlc;
 mod qxc;
 mod ssq;
 
-use crate::domain::{Diagnosis, Draw, Game, Plan, PlanResult, Role, Ticket, Trace};
+use crate::domain::{Diagnosis, Draw, Form, Game, Plan, PlanResult, Role, Ticket, Trace};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashSet};
 
@@ -44,6 +45,8 @@ impl Request<'_> {
     ) -> Plan {
         Plan {
             play: self.play.into(),
+            form: Form::Single,
+            structure: None,
             role: self.role,
             name: name.into(),
             version: format!("{}-{version}", self.game),
@@ -128,19 +131,24 @@ pub fn settle(game: Game, plan: &Plan, draw: &Draw) -> PlanResult {
             .count()
     };
 
-    let diagnoses = match game {
-        Game::Ssq => ssq::diagnose(plan, draw),
-        Game::Dlt => dlt::diagnose(plan, draw),
-        Game::Fc3d => fc3d::diagnose(plan, draw),
-        Game::Kl8 => kl8::diagnose(plan, draw),
-        Game::Qlc => qlc::diagnose(plan, draw),
-        Game::Qxc => qxc::diagnose(plan, draw),
-        Game::Pl5 => pl5::diagnose(plan, draw),
-        Game::Pl3 => pl3::diagnose(plan, draw),
+    let diagnoses = if let Some(structure) = &plan.structure {
+        forms::diagnose(plan, draw, structure)
+    } else {
+        match game {
+            Game::Ssq => ssq::diagnose(plan, draw),
+            Game::Dlt => dlt::diagnose(plan, draw),
+            Game::Fc3d => fc3d::diagnose(plan, draw),
+            Game::Kl8 => kl8::diagnose(plan, draw),
+            Game::Qlc => qlc::diagnose(plan, draw),
+            Game::Qxc => qxc::diagnose(plan, draw),
+            Game::Pl5 => pl5::diagnose(plan, draw),
+            Game::Pl3 => pl3::diagnose(plan, draw),
+        }
     };
 
     PlanResult {
         play: plan.play.clone(),
+        form: plan.form,
         role: plan.role,
         version: plan.version.clone(),
         cost: plan.cost,

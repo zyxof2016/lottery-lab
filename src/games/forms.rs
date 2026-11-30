@@ -1,0 +1,595 @@
+use super::{Request, add_spread_diagnosis, generate, position_diagnoses};
+use crate::domain::{
+    Diagnosis, Draw, Form, Game, NumberZone, Plan, Role, StructureKind, Ticket, TicketStructure,
+    Trace,
+};
+use std::collections::BTreeSet;
+
+pub fn options(game: Game, play: &str) -> Vec<(Form, &'static str)> {
+    use Form::*;
+    let mut choices = vec![(Single, "单式")];
+    let extra: &[_] = match game {
+        Game::Ssq => &[
+            (MultipleFront, "红球复式"),
+            (MultipleBack, "蓝球复式"),
+            (MultipleBoth, "全复式"),
+            (Dantuo, "单式胆拖"),
+            (DantuoBoth, "复式胆拖"),
+        ],
+        Game::Dlt => &[
+            (MultipleFront, "前区复式"),
+            (MultipleBack, "后区复式"),
+            (MultipleBoth, "双区复式"),
+            (DantuoFront, "前区胆拖"),
+            (DantuoBack, "后区胆拖"),
+            (DantuoBoth, "双区胆拖"),
+        ],
+        Game::Fc3d if play == "direct" => {
+            &[(Multiple, "单选定位复式"), (Dantuo, "单选全胆拖（广东）")]
+        }
+        Game::Fc3d => &[(Multiple, "组选复式"), (Dantuo, "组选胆拖（广东）")],
+        Game::Pl3 if play == "direct" => &[(Multiple, "直选定位复式")],
+        Game::Pl3 => &[(Multiple, "组选复式"), (Dantuo, "组选胆拖")],
+        Game::Pl5 => &[(Multiple, "直选定位复式")],
+        Game::Qxc => &[
+            (MultipleFront, "前六位复式"),
+            (MultipleBack, "末位复式"),
+            (MultipleBoth, "全复式"),
+        ],
+        Game::Kl8 if play == "pick1" => &[(Multiple, "复式")],
+        Game::Kl8 | Game::Qlc => &[(Multiple, "复式"), (Dantuo, "胆拖")],
+    };
+    choices.extend_from_slice(extra);
+    choices
+}
+
+#[derive(Clone, Copy)]
+enum Field {
+    Main,
+    Extra,
+    Position(usize),
+}
+
+#[derive(Clone, Copy)]
+struct ZoneSpec {
+    label: &'static str,
+    field: Field,
+    min: u8,
+    max: u8,
+    total: usize,
+    fixed: usize,
+    take: usize,
+}
+
+fn set(
+    label: &'static str,
+    field: Field,
+    max: u8,
+    width: usize,
+    total: usize,
+    fixed: usize,
+) -> ZoneSpec {
+    ZoneSpec {
+        label,
+        field,
+        min: 1,
+        max,
+        total,
+        fixed,
+        take: width - fixed,
+    }
+}
+
+fn positions(main: &[usize], last: Option<usize>) -> Vec<ZoneSpec> {
+    let labels = match main.len() {
+        3 => &["百位", "十位", "个位"][..],
+        5 => &["万位", "千位", "百位", "十位", "个位"],
+        _ => &["第1位", "第2位", "第3位", "第4位", "第5位", "第6位"],
+    };
+    let mut specs: Vec<_> = main
+        .iter()
+        .zip(labels)
+        .enumerate()
+        .map(|(i, (&total, &label))| ZoneSpec {
+            label,
+            field: Field::Position(i),
+            min: 0,
+            max: 9,
+            total,
+            fixed: 0,
+            take: 1,
+        })
+        .collect();
+    if let Some(total) = last {
+        specs.push(ZoneSpec {
+            label: "第7位",
+            field: Field::Extra,
+            min: 0,
+            max: 14,
+            total,
+            fixed: 0,
+            take: 1,
+        });
+    }
+    specs
+}
+
+fn template(game: Game, play: &str, form: Form) -> (StructureKind, Vec<ZoneSpec>) {
+    use Form::*;
+    use StructureKind::*;
+
+    match game {
+        Game::Ssq => {
+            let red_total = if form == MultipleBack { 6 } else { 7 };
+            let blue_total = if matches!(form, MultipleBack | MultipleBoth | DantuoBoth) {
+                2
+            } else {
+                1
+            };
+            let red_fixed = if matches!(form, Dantuo | DantuoBoth) {
+                3
+            } else {
+                0
+            };
+            (
+                Sets,
+                vec![
+                    set("红球", Field::Main, 33, 6, red_total, red_fixed),
+                    set("蓝球", Field::Extra, 16, 1, blue_total, 0),
+                ],
+            )
+        }
+        Game::Dlt => {
+            let front_total = if matches!(form, MultipleBack | DantuoBack) {
+                5
+            } else {
+                6
+            };
+            let back_total = if matches!(form, MultipleFront | DantuoFront) {
+                2
+            } else {
+                3
+            };
+            let front_fixed = if matches!(form, DantuoFront | DantuoBoth) {
+                3
+            } else {
+                0
+            };
+            let back_fixed = usize::from(matches!(form, DantuoBack | DantuoBoth));
+            (
+                Sets,
+                vec![
+                    set("前区", Field::Main, 35, 5, front_total, front_fixed),
+                    set("后区", Field::Extra, 12, 2, back_total, back_fixed),
+                ],
+            )
+        }
+        Game::Kl8 | Game::Qlc => {
+            let (width, max) = if game == Game::Kl8 {
+                (play[4..].parse().unwrap(), 80)
+            } else {
+                (7, 30)
+            };
+            let fixed = if form == Dantuo {
+                (width - 1).min(3)
+            } else {
+                0
+            };
+            (
+                Sets,
+                vec![set("号码", Field::Main, max, width, width + 1, fixed)],
+            )
+        }
+        Game::Fc3d | Game::Pl3 if play != "direct" => {
+            let (kind, width) = if play == "group3" {
+                (Group3, 2)
+            } else {
+                (Group6, 3)
+            };
+            let fixed = usize::from(form == Dantuo);
+            (
+                kind,
+                vec![ZoneSpec {
+                    label: "组选号码",
+                    field: Field::Main,
+                    min: 0,
+                    max: 9,
+                    total: width + 1,
+                    fixed,
+                    take: width - fixed,
+                }],
+            )
+        }
+        Game::Fc3d if form == Dantuo => (
+            OrderedDantuo,
+            vec![ZoneSpec {
+                label: "单选号码",
+                field: Field::Main,
+                min: 0,
+                max: 9,
+                total: 3,
+                fixed: 1,
+                take: 0,
+            }],
+        ),
+        Game::Fc3d | Game::Pl3 => (Positions, positions(&[2, 2, 2], None)),
+        Game::Pl5 => (Positions, positions(&[2, 2, 2, 1, 1], None)),
+        Game::Qxc => {
+            let main = if form == MultipleBack {
+                [1; 6]
+            } else {
+                [2, 2, 1, 1, 1, 1]
+            };
+            let last = if form == MultipleFront { 1 } else { 2 };
+            (Positions, positions(&main, Some(last)))
+        }
+    }
+}
+
+pub fn generate_form(request: &Request<'_>, form: Form) -> anyhow::Result<Plan> {
+    let label = options(request.game, request.play)
+        .into_iter()
+        .find_map(|(id, label)| (id == form).then_some(label))
+        .ok_or_else(|| anyhow::anyhow!("这个玩法不支持所选票型"))?;
+    if form == Form::Single {
+        return generate(request);
+    }
+
+    let mut plan = generate(&Request {
+        count: 12,
+        ..*request
+    })?;
+    let (kind, specs) = template(request.game, request.play, form);
+    let mut rng = request.rng(form.code());
+    let zones = specs
+        .into_iter()
+        .map(|spec| {
+            let mut values = Vec::new();
+            let mut seen = BTreeSet::new();
+            let mut push = |number| {
+                if (spec.min..=spec.max).contains(&number) && seen.insert(number) {
+                    values.push(number);
+                }
+            };
+
+            if request.role != Role::Baseline {
+                if matches!(spec.field, Field::Main) {
+                    for row in &plan.trace.main_ranks {
+                        push(row.number);
+                    }
+                }
+                for ticket in &plan.tickets {
+                    match spec.field {
+                        Field::Main => ticket.main.iter().copied().for_each(&mut push),
+                        Field::Extra => ticket.extra.iter().copied().for_each(&mut push),
+                        Field::Position(i) => push(ticket.main[i]),
+                    }
+                }
+            }
+            let mut rest: Vec<_> = (spec.min..=spec.max).map(|n| (rng.next(), n)).collect();
+            rest.sort_unstable();
+            rest.into_iter().for_each(|(_, n)| push(n));
+            values.truncate(spec.total);
+            let mut pool = values.split_off(spec.fixed);
+            values.sort_unstable();
+            pool.sort_unstable();
+            NumberZone {
+                label: spec.label.into(),
+                fixed: values,
+                pool,
+                take: spec.take,
+            }
+        })
+        .collect();
+    let structure = TicketStructure {
+        label: label.into(),
+        kind,
+        zones,
+    };
+    let tickets = expand(request.game, &structure);
+    let count = tickets.len();
+    let each = if request.game == Game::Dlt && request.play == "add" {
+        300
+    } else {
+        200
+    };
+    let mut reasons = vec![format!(
+        "按{label}规则完整展开 {count} 注，按每注 {} 元计算模拟成本。",
+        each / 100
+    )];
+    if request.role == Role::Baseline {
+        plan.name = "同票型随机对照".into();
+        reasons.push("在各号码区或数字位置内均匀选取号码，使用相同票型和注数。".into());
+    } else {
+        reasons.push(format!(
+            "先按「{}」生成 12 注作为选号参考，再按原候选顺序取各区号码。",
+            plan.name
+        ));
+        if structure.zones.iter().any(|zone| !zone.fixed.is_empty()) {
+            reasons.push("按选号顺序取胆码和拖码。每注均保留胆码，拖码按玩法组成其余号码。".into());
+        }
+    }
+    let ticket_reason = match kind {
+        StructureKind::Positions => "从每个对应位置取一个数字，顺序与原位置一致。",
+        StructureKind::Group3 => "选出的两个不同数字各轮流作为重号，形成两注组选3。",
+        StructureKind::Group6 => "由三个不同的数字组成，保留指定胆码。",
+        StructureKind::OrderedDantuo => "在各位置用胆码和拖码排列，并至少保留一次胆码。",
+        StructureKind::Sets => "按各区的选取数量展开，组合均包含该区指定的胆码。",
+    };
+
+    plan.form = form;
+    plan.structure = Some(structure);
+    plan.version = format!("{}-{}-v1", plan.version, form.code());
+    plan.tickets = tickets;
+    plan.cost = count as u64 * each;
+    plan.reasons = reasons;
+    plan.ticket_reasons = vec![ticket_reason.into(); count];
+    plan.trace = Trace::default();
+    Ok(plan)
+}
+
+fn expand(game: Game, structure: &TicketStructure) -> Vec<Ticket> {
+    use StructureKind::*;
+    let zone = &structure.zones[0];
+    match structure.kind {
+        Sets => {
+            let main = group(zone);
+            let extra = structure.zones.get(1).map_or_else(|| vec![vec![]], group);
+            main.into_iter()
+                .flat_map(|front| {
+                    extra
+                        .iter()
+                        .map(move |back| Ticket::new(front.clone(), back.clone()))
+                })
+                .collect()
+        }
+        Positions => cartesian(structure.zones.iter().map(|zone| zone.pool.as_slice()))
+            .into_iter()
+            .map(|mut digits| {
+                let extra = if game == Game::Qxc {
+                    digits.split_off(6)
+                } else {
+                    vec![]
+                };
+                Ticket::new(digits, extra)
+            })
+            .collect(),
+        Group3 => group(zone)
+            .into_iter()
+            .flat_map(|pair| {
+                [
+                    Ticket::new(vec![pair[0], pair[0], pair[1]], vec![]),
+                    Ticket::new(vec![pair[0], pair[1], pair[1]], vec![]),
+                ]
+            })
+            .collect(),
+        Group6 => group(zone)
+            .into_iter()
+            .map(|digits| Ticket::new(digits, vec![]))
+            .collect(),
+        OrderedDantuo => {
+            let allowed: Vec<_> = zone.fixed.iter().chain(&zone.pool).copied().collect();
+            cartesian(std::iter::repeat_n(allowed.as_slice(), 3))
+                .into_iter()
+                .filter(|digits| zone.fixed.iter().all(|n| digits.contains(n)))
+                .map(|digits| Ticket::new(digits, vec![]))
+                .collect()
+        }
+    }
+}
+
+fn group(zone: &NumberZone) -> Vec<Vec<u8>> {
+    fn combinations(values: &[u8], take: usize, current: &mut Vec<u8>, rows: &mut Vec<Vec<u8>>) {
+        if take == 0 {
+            let mut row = current.clone();
+            row.sort_unstable();
+            rows.push(row);
+            return;
+        }
+        for i in 0..=values.len().saturating_sub(take) {
+            current.push(values[i]);
+            combinations(&values[i + 1..], take - 1, current, rows);
+            current.pop();
+        }
+    }
+    let mut rows = Vec::new();
+    if zone.take <= zone.pool.len() {
+        combinations(&zone.pool, zone.take, &mut zone.fixed.clone(), &mut rows);
+    }
+    rows
+}
+
+fn cartesian<'a>(positions: impl Iterator<Item = &'a [u8]>) -> Vec<Vec<u8>> {
+    positions.fold(vec![vec![]], |prefixes, values| {
+        prefixes
+            .into_iter()
+            .flat_map(|prefix| {
+                values.iter().map(move |&n| {
+                    let mut next = prefix.clone();
+                    next.push(n);
+                    next
+                })
+            })
+            .collect()
+    })
+}
+
+pub fn diagnose(plan: &Plan, draw: &Draw, structure: &TicketStructure) -> Vec<Diagnosis> {
+    let included = |zone: &NumberZone, n: &u8| zone.fixed.contains(n) || zone.pool.contains(n);
+    if matches!(structure.kind, StructureKind::Positions) {
+        let mut missed = position_diagnoses(plan, draw);
+        if let Some(last) = draw.extra.first()
+            && let Some(zone) = structure.zones.get(draw.main.len())
+            && !included(zone, last)
+        {
+            missed.push(Diagnosis::new(
+                Some(*last),
+                "末位未入选",
+                format!("末位号码 {last} 没有进入冻结的末位号码池。"),
+            ));
+        }
+        return missed;
+    }
+
+    if matches!(
+        structure.kind,
+        StructureKind::Group3 | StructureKind::Group6
+    ) {
+        let distinct = draw.main.iter().collect::<BTreeSet<_>>().len();
+        let required = if matches!(structure.kind, StructureKind::Group3) {
+            2
+        } else {
+            3
+        };
+        if distinct != required {
+            return vec![Diagnosis::new(
+                None,
+                "玩法形态不适用",
+                "开奖结果的数字形态与所选的组选玩法不符。",
+            )];
+        }
+    }
+
+    let mut missed = Vec::new();
+    for (zone, results) in structure.zones.iter().zip([&draw.main, &draw.extra]) {
+        for &number in results.iter().collect::<BTreeSet<_>>() {
+            if !included(zone, &number) {
+                missed.push(Diagnosis::new(
+                    Some(number),
+                    "号码未进入票型",
+                    format!("开奖{} {number} 没有进入冻结的号码池。", zone.label),
+                ));
+            }
+        }
+        for &banker in &zone.fixed {
+            if !results.contains(&banker)
+                && !(draw.game == Game::Qlc && draw.special == Some(banker))
+            {
+                missed.push(Diagnosis::new(
+                    Some(banker),
+                    "胆码未命中",
+                    format!(
+                        "{}胆码 {banker} 是每注的固定号码，本期开奖未出现。",
+                        zone.label
+                    ),
+                ));
+            }
+        }
+    }
+    if draw.game == Game::Qlc
+        && let Some(special) = draw.special
+        && !included(&structure.zones[0], &special)
+    {
+        missed.push(Diagnosis::new(
+            Some(special),
+            "特别号码未覆盖",
+            format!("特别号码 {special:02} 未进入票型。"),
+        ));
+    }
+    if matches!(structure.kind, StructureKind::Sets) {
+        add_spread_diagnosis(&mut missed, plan, draw);
+    }
+    missed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_structured_forms_expand_unique_and_equal_cost_tickets() -> anyhow::Result<()> {
+        for game in Game::ALL {
+            for (play, _) in game.plays() {
+                let (main, max, extra, extra_max) = game.shape();
+                for (form, _) in options(game, &play) {
+                    if form == Form::Single {
+                        continue;
+                    }
+                    let mut expected = None;
+                    for role in Role::ALL {
+                        let plan = generate_form(
+                            &Request {
+                                game,
+                                issue: "2026137",
+                                play: &play,
+                                count: 8,
+                                role,
+                                history: &[],
+                            },
+                            form,
+                        )?;
+                        assert_eq!(plan.form, form);
+                        assert!(!plan.structure.as_ref().unwrap().zones.is_empty());
+                        assert!(plan.tickets.len() > 1);
+                        assert_eq!(
+                            plan.tickets.len(),
+                            plan.tickets.iter().collect::<BTreeSet<_>>().len()
+                        );
+                        assert_eq!(
+                            plan.cost,
+                            plan.tickets.len() as u64 * if play == "add" { 300 } else { 200 }
+                        );
+                        assert_eq!(
+                            expected.get_or_insert(plan.tickets.len()),
+                            &plan.tickets.len()
+                        );
+                        let main = if game == Game::Kl8 {
+                            play[4..].parse()?
+                        } else {
+                            main
+                        };
+                        for ticket in &plan.tickets {
+                            assert_eq!((ticket.main.len(), ticket.extra.len()), (main, extra));
+                            assert!(ticket.main.iter().all(|&n| n <= max));
+                            assert!(ticket.extra.iter().all(|&n| n <= extra_max));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fixed_balls_and_special_zone_counts_are_preserved() -> anyhow::Result<()> {
+        let plan = |game, play, form| {
+            generate_form(
+                &Request {
+                    game,
+                    issue: "2026137",
+                    play,
+                    count: 8,
+                    role: Role::Primary,
+                    history: &[],
+                },
+                form,
+            )
+        };
+        let dlt = plan(Game::Dlt, "add", Form::DantuoBoth)?;
+        assert_eq!((dlt.tickets.len(), dlt.cost), (6, 1800));
+        let zones = &dlt.structure.as_ref().unwrap().zones;
+        assert!(dlt.tickets.iter().all(|ticket| {
+            zones[0].fixed.iter().all(|n| ticket.main.contains(n))
+                && zones[1].fixed.iter().all(|n| ticket.extra.contains(n))
+        }));
+        let dlt = plan(Game::Dlt, "add", Form::MultipleBoth)?;
+        assert_eq!((dlt.tickets.len(), dlt.cost), (18, 5400));
+        let ssq = plan(Game::Ssq, "standard", Form::DantuoBoth)?;
+        assert_eq!((ssq.tickets.len(), ssq.cost), (8, 1600));
+        let pl3 = plan(Game::Pl3, "group3", Form::Dantuo)?;
+        let banker = pl3.structure.as_ref().unwrap().zones[0].fixed[0];
+        assert_eq!(
+            pl3.tickets
+                .iter()
+                .filter(|ticket| ticket.main.iter().filter(|&&n| n == banker).count() == 2)
+                .count(),
+            2
+        );
+        let fc3d = plan(Game::Fc3d, "direct", Form::Dantuo)?;
+        assert_eq!(fc3d.tickets.len(), 19);
+        let qxc = plan(Game::Qxc, "standard", Form::MultipleBoth)?;
+        assert_eq!(qxc.tickets.len(), 8);
+        assert!(plan(Game::Kl8, "pick1", Form::Dantuo).is_err());
+        Ok(())
+    }
+}

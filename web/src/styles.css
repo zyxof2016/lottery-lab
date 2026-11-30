@@ -513,3 +513,19 @@ th { color: var(--muted); background: #f8f8fc; font-size: 12px; }
 .ball-theme-qlc .main { color: #14695e; background: #e1f6f1; }
 .ball.special { color: #964c00; background: #fff0cf; }
 .ball.special-hit { outline: 2px solid #a45700; outline-offset: -2px; }
+
+.ticket-structure { margin: 0 19px 13px; padding: 12px; border: 1px solid var(--line); border-radius: 11px; background: #fbfaff; }
+.ticket-structure h3 { font-size: 14px; margin-bottom: 9px; }
+.structure-zones { display: flex; flex-wrap: wrap; gap: 8px 13px; }
+.structure-zone { min-width: 54px; padding: 7px 8px; border: 1px solid #eeebf7; border-radius: 8px; background: white; }
+.structure-zone > strong { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+.structure-zone > small { display: block; font-size: 12px; color: var(--muted); margin-top: 5px; }
+.structure-line { display: flex; align-items: flex-start; gap: 6px; margin-top: 4px; }
+.structure-line > span { color: var(--muted); font-size: 12px; padding-top: 3px; white-space: nowrap; }
+.structure-numbers { display: flex; flex-wrap: wrap; gap: 3px; }
+.structure-numbers b { min-width: 24px; padding: 3px 4px; text-align: center; border-radius: 6px; color: #4936a5; background: #efecfd; font: 700 12px ui-monospace, monospace; }
+.structure-numbers.bankers b { color: #7a3c0a; background: #fff0db; }
+@media (max-width: 520px) {
+  .ticket-structure { margin-left: 13px; margin-right: 13px; }
+  .structure-zones { gap: 7px; }
+}

@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { Archive, BarChart3, Download, FlaskConical, Info, LockKeyhole, ScanSearch } from 'lucide-react'
 import { PageIntro, TicketRows, type Navigate } from './pages'
-import { Balls, dateLabel, Empty, fullTime, games, money, PanelHeading, roleLabels, roles, Status, useRemote } from './shared'
-import type { ArchiveDetail, ArchiveRow, Comparison, Game, GameOverview, Role } from './types'
+import { Balls, dateLabel, Empty, formOptions, FormSelect, fullTime, games, money, PanelHeading, roleLabels, roles, singleForm, Status, StructureSummary, useRemote } from './shared'
+import type { ArchiveDetail, ArchiveRow, Comparison, Form, Game, GameOverview, Role } from './types'
 
 type Props = { game: Game; overview?: GameOverview; version: string; navigate: Navigate }
 
@@ -12,10 +12,14 @@ export function ArchivesPage({ game, overview, version, issue, navigate, notice 
   const record = useRemote<ArchiveDetail>(selected ? '/api/archives/' + game + '/' + selected : null, version)
   const [play, setPlay] = useState(games[game].defaultPlay)
   const [role, setRole] = useState<Role>('primary')
+  const [preferredForm, setForm] = useState<Form>('single')
   const detail = record.data
   const capture = detail?.archive.capture
-  const plan = capture?.plans.find(item => item.play === play && item.role === role)
-  const result = detail?.results.find(item => item.play === play && item.role === role)
+  const forms = capture?.plans.filter(item => item.play === play && item.role === 'primary')
+    .map(item => item.structure ? { id: item.form, label: item.structure.label } : singleForm) || [singleForm]
+  const form = forms.some(item => item.id === preferredForm) ? preferredForm : 'single'
+  const plan = capture?.plans.find(item => item.play === play && (item.form || 'single') === form && item.role === role)
+  const result = detail?.results.find(item => item.play === play && (item.form || 'single') === form && item.role === role)
 
   function download() {
     if (!detail) return
@@ -46,6 +50,7 @@ export function ArchivesPage({ game, overview, version, issue, navigate, notice 
             <label><span>玩法</span><select value={play} aria-label="档案玩法" onChange={event => setPlay(event.target.value)}>{
               [...new Set(capture.plans.map(item => item.play))].map(value => <option value={value} key={value}>{overview?.plays.find(item => item.id === value)?.label || value}</option>)
             }</select></label>
+            <FormSelect forms={forms} value={form} onChange={setForm} />
             <label><span>策略</span><select value={role} aria-label="档案策略" onChange={event => setRole(event.target.value as Role)}>{roles.map(value => <option key={value} value={value}>{roleLabels[value]}</option>)}</select></label>
             <Status type={!result ? (detail.draw ? 'excluded' : 'frozen') : result.prize != null ? 'settled' : 'prizes'} />
           </div>
@@ -54,6 +59,7 @@ export function ArchivesPage({ game, overview, version, issue, navigate, notice 
             <span className="feature-icon"><LockKeyhole size={19} /></span><div><strong>{plan.name}</strong><span>{plan.reasons[0]}</span></div>
             <div className="plan-cost"><strong>{money(result ? result.prize : plan.cost)}</strong><span>{result ? '模拟奖金' : '模拟成本'}</span></div>
           </div>
+          {plan.structure && <StructureSummary structure={plan.structure} game={game} />}
           <TicketRows game={game} plan={plan} result={result} winning={detail.draw} />
           <div className="hint hash"><LockKeyhole size={14} />档案摘要 <code>{detail.archive.digest}</code></div>
         </section>
@@ -77,22 +83,26 @@ export function ReviewPage({ game, overview, version, navigate }: Props) {
   const [play, setPlay] = useState(games[game].defaultPlay)
   const [historical, setHistorical] = useState(false)
   const [limit, setLimit] = useState(20)
-  const comparison = useRemote<Comparison>('/api/compare?game=' + game + '&play=' + play + '&historical=' + historical + '&limit=' + limit, version)
+  const [preferredForm, setForm] = useState<Form>('single')
+  const forms = formOptions(overview, play)
+  const form = forms.some(item => item.id === preferredForm) ? preferredForm : 'single'
+  const comparison = useRemote<Comparison>('/api/compare?game=' + game + '&play=' + play + '&form=' + form + '&historical=' + historical + '&limit=' + limit, version)
   const result = comparison.data
 
   return <>
-    <PageIntro title="策略复盘" description="在共同期次、同玩法和同注数下比较主策略、实验策略和随机对照。" game={game} navigate={navigate} page="review" />
+    <PageIntro title="策略复盘" description="在共同期次、同玩法、同票型和同成本下比较三套策略。" game={game} navigate={navigate} page="review" />
     <div className="panel control-strip">
       <div><span>复盘类型</span><div className="segmented">
         <button type="button" aria-pressed={!historical} className={historical ? '' : 'active'} onClick={() => setHistorical(false)}>留档实绩</button>
         <button type="button" aria-pressed={historical} className={historical ? 'active' : ''} onClick={() => setHistorical(true)}>历史回放</button>
       </div></div>
       <label><span>玩法</span><select value={play} aria-label="复盘玩法" onChange={event => setPlay(event.target.value)}>{overview?.plays.map(row => <option value={row.id} key={row.id}>{row.label}</option>) || <option value={play}>当前玩法</option>}</select></label>
+      <FormSelect forms={forms} value={form} onChange={setForm} />
       <label><span>期次范围</span><select aria-label="期次范围" value={limit} onChange={event => setLimit(Number(event.target.value))}>{[10, 20, 40].map(n => <option value={n} key={n}>最近 {n} 期</option>)}</select></label>
     </div>
     {result && result.rows.length > 0 ? <>
       <section className="panel comparison-summary">
-        <PanelHeading title={historical ? '历史回放对照' : '真实留档对照'} meta={'共同期次 ' + result.rows.length + ' 期 · 奖额完整 ' + result.qualified + ' 期 · 每套每期 8 注'}
+        <PanelHeading title={historical ? '历史回放对照' : '真实留档对照'} meta={'共同期次 ' + result.rows.length + ' 期 · 奖额完整 ' + result.qualified + ' 期 · 每套每期 ' + (result.rows[0].results[0]?.ticketCount || 8) + ' 注'}
           action={<span className="feature-icon"><FlaskConical size={20} /></span>} />
         {result.metrics.length > 0 ? <div className="compare-grid">{result.metrics.map(metric => <article className="metric-card" key={metric.role}>
           <div className="metric-role"><i className={metric.role} />{roleLabels[metric.role]}</div><h3>{money(metric.prize - metric.cost)}</h3>
@@ -102,7 +112,7 @@ export function ReviewPage({ game, overview, version, navigate }: Props) {
             {metric.pairedInterval && <div><dt>近似 95% 区间</dt><dd>{money(metric.pairedInterval[0])} 至 {money(metric.pairedInterval[1])}</dd></div>}
           </dl><small>{metric.version}</small>
         </article>)}</div> : <div className="hint"><Info size={16} />{result.mixedVersions ? '存在多个策略版本，请按下方逐期查看。' : '暂时没有三个方案的奖额均已公布的期次。'}</div>}
-        <div className="hint"><Info size={16} />{historical ? '每期只使用该期之前的开奖数据生成方案。' : '这里只统计开奖前实际冻结的票组。'} 随机对照为同注数的一组固定抽样。</div>
+        <div className="hint"><Info size={16} />{historical ? '每期只使用该期之前的开奖数据生成方案。' : '这里只统计开奖前实际冻结的票组。'} {form === 'single' ? '随机对照为同注数的一组固定抽样。' : '随机对照在同一票型内抽取号码，按实际展开注数计算。'}</div>
       </section>
       <section className="panel data-panel">
         <PanelHeading title="逐期对照" action={<span className="feature-icon neutral"><BarChart3 size={18} /></span>} />

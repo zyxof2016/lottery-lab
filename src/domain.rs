@@ -299,6 +299,10 @@ pub struct Trace {
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
     pub play: String,
+    #[serde(default)]
+    pub form: Form,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structure: Option<TicketStructure>,
     pub role: Role,
     pub name: String,
     pub version: String,
@@ -307,6 +311,64 @@ pub struct Plan {
     pub reasons: Vec<String>,
     pub ticket_reasons: Vec<String>,
     pub trace: Trace,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Form {
+    #[default]
+    Single,
+    Multiple,
+    MultipleFront,
+    MultipleBack,
+    MultipleBoth,
+    Dantuo,
+    DantuoFront,
+    DantuoBack,
+    DantuoBoth,
+}
+
+impl Form {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Single => "single",
+            Self::Multiple => "multiple",
+            Self::MultipleFront => "multiple_front",
+            Self::MultipleBack => "multiple_back",
+            Self::MultipleBoth => "multiple_both",
+            Self::Dantuo => "dantuo",
+            Self::DantuoFront => "dantuo_front",
+            Self::DantuoBack => "dantuo_back",
+            Self::DantuoBoth => "dantuo_both",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketStructure {
+    pub label: String,
+    pub kind: StructureKind,
+    pub zones: Vec<NumberZone>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StructureKind {
+    Sets,
+    Positions,
+    Group3,
+    Group6,
+    OrderedDantuo,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NumberZone {
+    pub label: String,
+    pub fixed: Vec<u8>,
+    pub pool: Vec<u8>,
+    pub take: usize,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -413,6 +475,8 @@ impl Diagnosis {
 #[serde(rename_all = "camelCase")]
 pub struct PlanResult {
     pub play: String,
+    #[serde(default)]
+    pub form: Form,
     pub role: Role,
     pub version: String,
     pub cost: Money,

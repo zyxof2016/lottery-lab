@@ -12,7 +12,7 @@ use axum::{
     routing::{get, post},
 };
 use chrono::Utc;
-use domain::{Game, Role};
+use domain::{Form, Game, Role};
 use serde::Deserialize;
 use serde_json::json;
 use service::Lab;
@@ -82,6 +82,7 @@ struct GameQuery {
 struct PlanQuery {
     game: Game,
     play: Option<String>,
+    form: Option<Form>,
     count: Option<usize>,
     role: Option<Role>,
 }
@@ -90,6 +91,7 @@ struct PlanQuery {
 struct CompareQuery {
     game: Game,
     play: Option<String>,
+    form: Option<Form>,
     historical: Option<bool>,
     limit: Option<usize>,
 }
@@ -117,7 +119,23 @@ async fn preview(State(lab): State<Arc<Lab>>, Query(query): Query<PlanQuery>) ->
             "请选择有效玩法及 1 至 12 注。".into(),
         ));
     }
-    let result = lab.preview(query.game, play, count, query.role.unwrap_or(Role::Primary))?;
+    let form = query.form.unwrap_or_default();
+    if !games::forms::options(query.game, play)
+        .iter()
+        .any(|(id, _)| *id == form)
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "所选玩法不支持这个票型。".into(),
+        ));
+    }
+    let result = lab.preview(
+        query.game,
+        play,
+        form,
+        count,
+        query.role.unwrap_or(Role::Primary),
+    )?;
     Ok(Json(result).into_response())
 }
 
@@ -146,10 +164,21 @@ async fn comparison(State(lab): State<Arc<Lab>>, Query(query): Query<CompareQuer
     if !query.game.plays().iter().any(|(id, _)| id == &play) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "请选择有效玩法。".into()));
     }
+    let form = query.form.unwrap_or_default();
+    if !games::forms::options(query.game, &play)
+        .iter()
+        .any(|(id, _)| *id == form)
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "所选玩法不支持这个票型。".into(),
+        ));
+    }
     let result = tokio::task::spawn_blocking(move || {
         lab.compare(
             query.game,
             &play,
+            form,
             query.historical.unwrap_or(false),
             query.limit.unwrap_or(20).clamp(1, 50),
         )

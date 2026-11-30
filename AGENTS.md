@@ -15,3 +15,7 @@ Follow the indentation and naming conventions of nearby files. Use the repositor
 ## Commits and Pull Requests
 
 Use short, imperative commit subjects such as `Document local setup`. Once the project has Git history, check `git log -10 --format=%s` for established conventions. In pull requests, explain what changed and why, summarize the checks you ran, and link the relevant issue when available. Include screenshots for visible interface changes.
+
+## Release
+
+Complete each requested code change by testing, committing, pushing to GitHub, and deploying to the production server. Stage the intended files and run `./deploy/release.sh "Update ticket forms"` from the repository root. The script runs the checks, pushes `main`, installs the release on the existing SSH target, and verifies the HTTPS entry point.

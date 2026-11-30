@@ -2,7 +2,14 @@ export type Game = 'ssq' | 'dlt' | 'fc3d' | 'kl8' | 'pl3' | 'pl5' | 'qxc' | 'qlc
 export type Role = 'primary' | 'challenger' | 'baseline'
 export type Page = 'home' | 'plan' | 'draws' | 'trends' | 'archives' | 'review'
 
-export type Play = { id: string; label: string }
+export type Form = 'single' | 'multiple' | 'multiple_front' | 'multiple_back' | 'multiple_both' | 'dantuo' | 'dantuo_front' | 'dantuo_back' | 'dantuo_both'
+export type FormOption = { id: Form; label: string }
+export type Play = { id: string; label: string; forms: FormOption[] }
+export type TicketStructure = {
+  label: string
+  kind: 'sets' | 'positions' | 'group3' | 'group6' | 'ordered_dantuo'
+  zones: { label: string; fixed: number[]; pool: number[]; take: number }[]
+}
 export type Ticket = { main: number[]; extra: number[] }
 export type Draw = Ticket & {
   game: Game
@@ -42,6 +49,8 @@ export type Overview = { now: string; games: GameOverview[] }
 export type Candidate = { number: number; rank: number; occurrences: number }
 export type Plan = {
   play: string
+  form: Form
+  structure?: TicketStructure
   role: Role
   name: string
   version: string
@@ -64,6 +73,7 @@ export type ArchiveRow = {
 export type Outcome = { main: number; extra: number; grade: string | null; prize: number | null }
 export type PlanResult = {
   play: string
+  form: Form
   role: Role
   version: string
   cost: number
@@ -99,6 +109,7 @@ export type ComparisonValue = {
   cost: number
   prize: number | null
   bestMain: number
+  ticketCount: number
 }
 export type Comparison = {
   historical: boolean
