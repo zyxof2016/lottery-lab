@@ -44,6 +44,14 @@ cargo run --locked
 
 默认监听 `127.0.0.1:4174`。环境变量 `LOTTERY_BIND`、`LOTTERY_DATA_DIR` 和 `LOTTERY_WEB_DIR` 可调整监听地址、数据目录和前端目录。
 
+## Ubuntu 部署
+
+运行 `cargo build --release --locked` 和 `npm --prefix web run build`。将生成的 `lottery-lab` 二进制及 `web/dist/` 放在 `/data/apps/lottery-lab/releases/<版本>/`，将 `current` 链接到该版本，并为服务用户准备可写的 `shared/data/` 目录。
+
+将 `deploy/lottery-lab.service` 安装到 `/etc/systemd/system/`，执行 `sudo systemctl daemon-reload` 和 `sudo systemctl enable --now lottery-lab.service`。升级时先切换 `current`，再重启服务。SQLite 数据和日历配置使用同一个持久化目录。
+
+将 `deploy/nginx.locations.conf` 加入现有 HTTPS 虚拟主机，配置检查通过后重新加载 Nginx。入口为 `/lottery-lab/`，健康检查为 `/lottery-lab/api/health`。
+
 ## 检查
 
 ```bash

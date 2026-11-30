@@ -1,0 +1,27 @@
+[Unit]
+Description=Lottery Lab workbench
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/data/apps/lottery-lab
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/data/apps/lottery-lab/current
+Environment=LOTTERY_BIND=127.0.0.1:4174
+Environment=LOTTERY_DATA_DIR=/data/apps/lottery-lab/shared/data
+Environment=LOTTERY_WEB_DIR=/data/apps/lottery-lab/current/web/dist
+ExecStart=/data/apps/lottery-lab/current/lottery-lab
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/data/apps/lottery-lab/shared/data
+
+[Install]
+WantedBy=multi-user.target

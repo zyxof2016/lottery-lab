@@ -48,7 +48,8 @@ export const timeLabel = (value: string) => formatDate(value, { hour: '2-digit',
 export const fullTime = (value: string) => formatDate(value, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
 
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(path, options)
+  const url = new URL(path.replace(/^\//, ''), document.baseURI)
+  const response = await fetch(url, options)
   if (!response.ok) {
     const value = await response.json().catch(() => null)
     throw new Error(value?.error || '服务暂不可用，请稍后再试。')
