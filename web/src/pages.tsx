@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
 import {
   BarChart3, Calculator, ChevronDown, Clipboard, ExternalLink, FileText, History,
-  Info, Layers3, LockKeyhole, Radar, ScanLine, Search, Sparkles,
+  Info, Layers3, LockKeyhole, Radar, ScanLine, Search, Sparkles, WalletCards,
 } from 'lucide-react'
+import type { PlanPurchase } from './ledger-entry'
 import {
   Balls, dateLabel, Empty, formatDate, frequencies, fullTime, formOptions, FormSelect, GameMark, games, GameTabs,
   money, pad, PanelHeading, PlaySelect, roleLabels, roles, Status, StructureSummary, timeLabel, uniqueCount, useRemote, type TrendZone,
@@ -109,7 +110,9 @@ export function TicketRows({ game, plan, result, limit, winning }: { game: Game;
   </div>
 }
 
-export function PlanPage({ game, overview, version, navigate, notice }: Common & { overview?: GameOverview; notice: (text: string) => void }) {
+export function PlanPage({ game, overview, version, navigate, notice, onPurchase }: Common & {
+  overview?: GameOverview; notice: (text: string) => void; onPurchase: (selection: PlanPurchase) => void
+}) {
   const [play, setPlay] = useState(games[game].defaultPlay)
   const [count, setCount] = useState(8)
   const [role, setRole] = useState<Role>('primary')
@@ -159,7 +162,8 @@ export function PlanPage({ game, overview, version, navigate, notice }: Common &
         </div>
         {plan.structure && <StructureSummary structure={plan.structure} game={game} />}
         <TicketRows game={game} plan={plan} />
-        <div className="panel-tail split">
+        <div className="panel-tail ledger-row-actions">
+          <button type="button" className="ledger-primary" onClick={() => onPurchase({ plan, issue: preview.issue, playLabel })}><WalletCards size={16} />记为已购</button>
           <button type="button" className="secondary" onClick={copy}><Clipboard size={16} />复制票组</button>
           {preview.frozen && <button type="button" className="text-button" onClick={() => navigate('archives', game, preview.issue.issue)}>查看冻结档案</button>}
         </div>

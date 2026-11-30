@@ -1,6 +1,7 @@
 mod calculator;
 mod domain;
 mod games;
+mod ledger;
 mod official;
 mod service;
 mod store;
@@ -37,6 +38,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/overview", get(overview))
         .route("/draws", get(draws))
         .route("/calculator", get(calculator_options).post(calculate_prize))
+        .route("/ledger/check", post(ledger_check))
         .route("/preview", get(preview))
         .route("/archives", get(archives))
         .route("/archives/{game}/{issue}", get(archive))
@@ -186,6 +188,18 @@ async fn calculate_prize(
     .await
     .map_err(anyhow::Error::from)?
     .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
+    Ok(Json(result).into_response())
+}
+
+async fn ledger_check(
+    State(lab): State<Arc<Lab>>,
+    Json(input): Json<ledger::Purchase>,
+) -> ApiResult {
+    let draw = lab.store()?.draw(input.game, &input.issue)?;
+    let result = tokio::task::spawn_blocking(move || input.check(draw))
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
     Ok(Json(result).into_response())
 }
 

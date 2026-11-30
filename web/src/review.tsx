@@ -1,12 +1,15 @@
 import { useState } from 'react'
 import { Archive, BarChart3, Download, FlaskConical, Info, LockKeyhole, ScanSearch } from 'lucide-react'
 import { PageIntro, TicketRows, type Navigate } from './pages'
+import type { PlanPurchase } from './ledger-entry'
 import { Balls, dateLabel, Empty, formOptions, FormSelect, fullTime, games, money, PanelHeading, PlaySelect, roleLabels, roles, singleForm, Status, StructureSummary, useRemote } from './shared'
 import type { ArchiveDetail, ArchiveRow, Comparison, Form, Game, GameOverview, Role } from './types'
 
 type Props = { game: Game; overview?: GameOverview; version: string; navigate: Navigate }
 
-export function ArchivesPage({ game, overview, version, issue, navigate, notice }: Props & { issue?: string; notice: (text: string) => void }) {
+export function ArchivesPage({ game, overview, version, issue, navigate, notice, onPurchase }: Props & {
+  issue?: string; notice: (text: string) => void; onPurchase: (selection: PlanPurchase) => void
+}) {
   const rows = useRemote<ArchiveRow[]>('/api/archives?game=' + game, version)
   const selected = issue || rows.data?.[0]?.issue
   const record = useRemote<ArchiveDetail>(selected ? '/api/archives/' + game + '/' + selected : null, version)
@@ -60,6 +63,11 @@ export function ArchivesPage({ game, overview, version, issue, navigate, notice 
           </div>
           {plan.structure && <StructureSummary structure={plan.structure} game={game} />}
           <TicketRows game={game} plan={plan} result={result} winning={detail.draw} />
+          <div className="panel-tail">
+            <button type="button" className="secondary" onClick={() => onPurchase({
+              plan, issue: capture.issue, playLabel: archivedPlays && archivedPlays.length > 1 ? archivedPlays.find(item => item.id === play)?.label : undefined,
+            })}>记为已购</button>
+          </div>
           <div className="hint hash"><LockKeyhole size={14} />档案摘要 <code>{detail.archive.digest}</code></div>
         </section>
         <section className="panel diagnose">

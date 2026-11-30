@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react'
 import {
   Archive, Calculator, CalendarDays, ChevronRight, FlaskConical, LayoutDashboard, LineChart,
-  ListChecks, Menu, RefreshCw, Sparkles, Wifi, X,
+  ListChecks, Menu, RefreshCw, Sparkles, WalletCards, Wifi, X,
 } from 'lucide-react'
 import { api, GameMark, games, timeLabel } from './shared'
 import { Dashboard, DrawsPage, PlanPage, TrendsPage } from './pages'
 import { CalculatorPage } from './calculator'
+import { PlanPurchaseDialog, type PlanPurchase } from './ledger-entry'
+import { useLedger } from './ledger-store'
+import { LedgerPage } from './ledger'
 import { ArchivesPage, ReviewPage } from './review'
 import type { Game, Overview, Page } from './types'
 
@@ -14,6 +17,7 @@ const navigation = [
   { id: 'plan', label: '推荐方案', icon: Sparkles },
   { id: 'draws', label: '开奖历史', icon: CalendarDays },
   { id: 'calculator', label: '算奖工具', icon: Calculator },
+  { id: 'ledger', label: '购彩账本', icon: WalletCards },
   { id: 'trends', label: '号码走势', icon: LineChart },
   { id: 'archives', label: '留档记录', icon: Archive },
   { id: 'review', label: '策略复盘', icon: ListChecks },
@@ -36,6 +40,8 @@ export function App() {
   const [syncing, setSyncing] = useState(false)
   const [toast, setToast] = useState('')
   const [refreshKey, setRefreshKey] = useState(0)
+  const [purchase, setPurchase] = useState<PlanPurchase>()
+  const ledger = useLedger()
   const { game, page, issue } = route
 
   useEffect(() => {
@@ -143,15 +149,21 @@ export function App() {
       <main className="main-content" id="main">
         {initialError && !overview && <div className="inline-alert" role="alert">{initialError}</div>}
         {page === 'home' && <Dashboard game={game} selected={selected} overview={overview} now={now} version={version} navigate={navigate} />}
-        {page === 'plan' && <PlanPage key={game} game={game} overview={selected} version={version} navigate={navigate} notice={setToast} />}
+        {page === 'plan' && <PlanPage key={game} game={game} overview={selected} version={version} navigate={navigate} notice={setToast} onPurchase={setPurchase} />}
         {page === 'draws' && <DrawsPage key={game} game={game} overview={selected} version={version} navigate={navigate} />}
         {page === 'calculator' && <CalculatorPage key={game + '/' + (issue || '')} game={game} issue={issue} overview={selected} version={version} navigate={navigate} />}
+        {page === 'ledger' && <LedgerPage ledger={ledger} game={game} overview={overview?.games} notice={setToast} />}
         {page === 'trends' && <TrendsPage key={game} game={game} version={version} navigate={navigate} />}
-        {page === 'archives' && <ArchivesPage key={game} game={game} issue={issue} overview={selected} version={version} navigate={navigate} notice={setToast} />}
+        {page === 'archives' && <ArchivesPage key={game} game={game} issue={issue} overview={selected} version={version} navigate={navigate} notice={setToast} onPurchase={setPurchase} />}
         {page === 'review' && <ReviewPage key={game} game={game} overview={selected} version={version} navigate={navigate} />}
         <footer className="footnote">彩票实验室 <span /> 方案为模拟记录，走势图用于回顾历史开奖。</footer>
       </main>
     </div>
+    {purchase && <PlanPurchaseDialog selection={purchase} ledger={ledger} close={() => setPurchase(undefined)} onSaved={row => {
+      setPurchase(undefined)
+      navigate('ledger', row.game)
+      setToast('推荐票已记到账本。')
+    }} />}
     {!!toast && <div className="toast" role="status">{toast}<button type="button" className="icon-button" aria-label="关闭提示" onClick={() => setToast('')}><X size={15} /></button></div>}
   </div>
 }

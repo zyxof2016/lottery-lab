@@ -8,7 +8,7 @@ export type EntrySchema = { label: string; kind: string; unitCost: number; field
 export type Entries = Record<string, string>
 export type EntryIssue = { id: string; message: string }
 
-type Numbers = { fixed: number[]; pool: number[] }
+export type Numbers = { fixed: number[]; pool: number[] }
 
 export const codeId = 'calculator-code'
 export const multiplierId = 'calculator-multiplier'
