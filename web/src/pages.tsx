@@ -4,6 +4,7 @@ import {
   Info, Layers3, LockKeyhole, Radar, ScanLine, Search, Sparkles, WalletCards,
 } from 'lucide-react'
 import type { PlanPurchase } from './ledger-entry'
+import { PlanSizing } from './plan-sizing'
 import {
   Balls, dateLabel, Empty, formatDate, frequencies, fullTime, formOptions, FormSelect, GameMark, games, GameTabs,
   money, pad, PanelHeading, PlaySelect, roleLabels, roles, Status, StructureSummary, timeLabel, uniqueCount, useRemote, type TrendZone,
@@ -117,9 +118,14 @@ export function PlanPage({ game, overview, version, navigate, notice, onPurchase
   const [count, setCount] = useState(8)
   const [role, setRole] = useState<Role>('primary')
   const [preferredForm, setForm] = useState<Form>('single')
+  const [customMode, setCustomMode] = useState(false)
+  const [selectedSizes, setSelectedSizes] = useState<string>()
   const forms = formOptions(overview, play)
   const form = forms.some(item => item.id === preferredForm) ? preferredForm : 'single'
-  const resource = useRemote<Preview | null>('/api/preview?game=' + game + '&play=' + play + '&form=' + form + '&count=' + (form === 'single' ? count : 8) + '&role=' + role, version)
+  const custom = form !== 'single' && customMode
+  const query = new URLSearchParams({ game, play, form, count: String(form === 'single' ? count : 8), role })
+  if (custom && selectedSizes) query.set('sizes', selectedSizes)
+  const resource = useRemote<Preview | null>(custom && !selectedSizes ? null : '/api/preview?' + query, version)
   const preview = resource.data
   const plan = preview?.plan
   const playLabel = overview && overview.plays.length > 1
@@ -146,22 +152,31 @@ export function PlanPage({ game, overview, version, navigate, notice, onPurchase
 
   return <>
     <PageIntro title="推荐方案" description="选择票型和策略，查看号码池和模拟成本。" game={game} navigate={navigate} page="plan" />
-    <div className="panel control-strip">
-      <PlaySelect game={game} options={overview?.plays} value={play} onChange={setPlay} />
-      <FormSelect forms={forms} value={form} onChange={setForm} />
+    <div className="panel control-strip plan-controls">
+      <PlaySelect game={game} options={overview?.plays} value={play} onChange={value => {
+        setPlay(value)
+        if (game !== 'dlt') setSelectedSizes(undefined)
+      }} />
+      <FormSelect forms={forms} value={form} onChange={value => { setForm(value); setSelectedSizes(undefined) }} />
       {form === "single" && <div><span>注数</span><div className="segmented" aria-label="选择注数">{[4, 8, 12].map(n => <button type="button" key={n} onClick={() => setCount(n)} className={n === count ? 'active' : ''} aria-pressed={n === count}>{n} 注</button>)}</div></div>}
+      {form !== 'single' && <div><span>号码个数</span><div className="segmented" aria-label="号码个数">
+        <button type="button" className={custom ? '' : 'active'} aria-pressed={!custom} onClick={() => { setCustomMode(false); setSelectedSizes(undefined) }}>默认</button>
+        <button type="button" className={custom ? 'active' : ''} aria-pressed={custom} onClick={() => setCustomMode(true)}>自定义</button>
+      </div></div>}
       <label><span>策略</span><select value={role} aria-label="策略" onChange={event => setRole(event.target.value as Role)}>{roles.map(item => <option value={item} key={item}>{roleLabels[item]}</option>)}</select></label>
     </div>
+    {custom && <PlanSizing key={(game === 'dlt' ? game : play) + '/' + form} game={game} play={play} form={form} generating={resource.loading}
+      clear={() => setSelectedSizes(undefined)} apply={setSelectedSizes} />}
     {plan && preview ? <div className="detail-grid">
       <section className="panel full-plan">
-        <PanelHeading title={plan.name} meta={['第 ' + preview.issue.issue + ' 期', dateLabel(preview.issue.date) + ' ' + timeLabel(preview.issue.drawAt), playLabel].filter(Boolean).join(' · ')} action={<Status type={preview.frozen ? 'frozen' : 'preview'} />} />
+        <PanelHeading title={plan.name} meta={['第 ' + preview.issue.issue + ' 期', dateLabel(preview.issue.date) + ' ' + timeLabel(preview.issue.drawAt), playLabel, custom && '自定义个数'].filter(Boolean).join(' · ')} action={<Status type={preview.frozen ? 'frozen' : 'preview'} />} />
         <div className="stats-strip">
           <div><span>模拟成本</span><strong>{money(plan.cost)}</strong><small>{plan.tickets.length} 注 × {money(plan.cost / plan.tickets.length)}/注</small></div>
           <div><span>{plan.form === 'single' ? '方案注数' : '展开注数'}</span><strong>{plan.tickets.length} 注</strong></div>
           <div><span>{games[game].positions.length ? '覆盖的不同数字' : '主区覆盖'}</span><strong>{uniqueCount(plan.tickets, 'main')} 个</strong></div>
         </div>
         {plan.structure && <StructureSummary structure={plan.structure} game={game} />}
-        <TicketRows game={game} plan={plan} />
+        <PlanTicketList key={[preview.issue.issue, plan.version, plan.role, plan.cost].join('/')} game={game} plan={plan} />
         <div className="panel-tail ledger-row-actions">
           <button type="button" className="ledger-primary" onClick={() => onPurchase({ plan, issue: preview.issue, playLabel })}><WalletCards size={16} />记为已购</button>
           <button type="button" className="secondary" onClick={copy}><Clipboard size={16} />复制票组</button>
@@ -182,11 +197,24 @@ export function PlanPage({ game, overview, version, navigate, notice, onPurchase
         </section>
         <section className="panel info-panel archive-help">
           <PanelHeading title="自动留档" action={<span className="feature-icon neutral"><LockKeyhole size={18} /></span>} />
-          <p>计划在 {fullTime(preview.issue.freezeAt)} 冻结各玩法和票型的主策略、实验策略和随机对照。单式每组 8 注，其余票型按实际展开的票组结算。</p>
+          <p>{custom ? '自动留档采用默认个数。按这份自定义方案购票后，可通过「记为已购」将票组存入购彩账本。' :
+            '计划在 ' + fullTime(preview.issue.freezeAt) + ' 冻结各玩法和票型的主策略、实验策略和随机对照。单式每组 8 注，其余票型按实际展开结算。'}</p>
           <button type="button" className="text-button" onClick={() => navigate('archives', game)}>浏览留档记录</button>
         </section>
       </div>
-    </div> : <section className="panel"><Empty title="暂无本期方案" loading={resource.loading} error={resource.error}>可使用「同步开奖」刷新官方数据。</Empty></section>}
+    </div> : (!custom || selectedSizes) && <section className="panel"><Empty title="暂无本期方案" loading={resource.loading} error={resource.error}>可使用「同步开奖」刷新官方数据。</Empty></section>}
+  </>
+}
+
+function PlanTicketList({ game, plan }: { game: Game; plan: Plan }) {
+  const [limit, setLimit] = useState(12)
+  return <>
+    <TicketRows game={game} plan={plan} limit={limit} />
+    {limit < plan.tickets.length && <div className="panel-tail">
+      <button type="button" className="secondary" onClick={() => setLimit(value => value + 24)}>
+        展开更多（已显示 {limit} / {plan.tickets.length} 注）
+      </button>
+    </div>}
   </>
 }
 

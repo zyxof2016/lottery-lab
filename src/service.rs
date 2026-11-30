@@ -246,13 +246,15 @@ impl Lab {
         form: Form,
         count: usize,
         role: Role,
+        selection: Option<&games::forms::sizing::Selection>,
     ) -> anyhow::Result<Option<Preview>> {
         let history = self.history(game, 90)?;
         let Some(latest) = history.last() else {
             return Ok(None);
         };
         let issue = self.calendar.next(latest).context("没有可用的下一期日程")?;
-        if (count == ARCHIVE_TICKETS || form != Form::Single)
+        if selection.is_none()
+            && (count == ARCHIVE_TICKETS || form != Form::Single)
             && let Some(detail) = self.store()?.archive(game, &issue.issue)?
         {
             let capture = detail.archive.capture;
@@ -269,17 +271,18 @@ impl Lab {
                 }));
             }
         }
-        let plan = games::forms::generate_form(
-            &Request {
-                game,
-                issue: &issue.issue,
-                play,
-                count,
-                role,
-                history: &history,
-            },
-            form,
-        )?;
+        let request = Request {
+            game,
+            issue: &issue.issue,
+            play,
+            count,
+            role,
+            history: &history,
+        };
+        let plan = match selection {
+            Some(selection) => games::forms::generate_sized(&request, selection),
+            None => games::forms::generate_form(&request, form),
+        }?;
         Ok(Some(Preview {
             input_issue: latest.issue.clone(),
             issue,
@@ -665,6 +668,7 @@ mod tests {
                 Form::Single,
                 ARCHIVE_TICKETS,
                 Role::Primary,
+                None,
             )?
             .unwrap();
         assert!(preview.frozen);
@@ -675,11 +679,28 @@ mod tests {
                 Form::DantuoBoth,
                 ARCHIVE_TICKETS,
                 Role::Primary,
+                None,
             )?
             .unwrap();
         assert!(dantuo.frozen);
         assert_eq!(dantuo.plan.tickets.len(), 8);
         assert!(dantuo.plan.structure.is_some());
+        let sizing =
+            games::forms::sizing::prepare(game, game.default_play(), Form::DantuoBoth, "3:5,0:2")?;
+        let custom = lab
+            .preview(
+                game,
+                game.default_play(),
+                Form::DantuoBoth,
+                ARCHIVE_TICKETS,
+                Role::Primary,
+                Some(&sizing),
+            )?
+            .unwrap();
+        assert!(!custom.frozen);
+        assert_eq!(custom.issue.issue, dantuo.issue.issue);
+        assert_eq!(custom.plan.tickets.len(), 20);
+        assert_eq!(custom.plan.cost, 4000);
         let snapshot = lab.store()?.archive(game, &next.issue)?.unwrap();
         assert_eq!(
             snapshot.archive.capture.input_revisions.get("2026137"),
@@ -787,7 +808,14 @@ mod tests {
             lab.freeze_game(game, || issue.freeze_at)?;
             let play = game.default_play();
             let preview = lab
-                .preview(game, play, Form::Single, ARCHIVE_TICKETS, Role::Primary)?
+                .preview(
+                    game,
+                    play,
+                    Form::Single,
+                    ARCHIVE_TICKETS,
+                    Role::Primary,
+                    None,
+                )?
                 .unwrap();
             assert!(preview.frozen);
             let ticket = &preview.plan.tickets[0];

@@ -15,7 +15,10 @@ use axum::{
 };
 use chrono::Utc;
 use domain::{Form, Game, Role};
-use games::forms::manual::{self, EntryNumbers};
+use games::forms::{
+    manual::{self, EntryNumbers},
+    sizing,
+};
 use serde::Deserialize;
 use serde_json::json;
 use service::Lab;
@@ -40,6 +43,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/calculator", get(calculator_options).post(calculate_prize))
         .route("/ledger/check", post(ledger_check))
         .route("/preview", get(preview))
+        .route("/preview/sizing", get(preview_sizing))
         .route("/archives", get(archives))
         .route("/archives/{game}/{issue}", get(archive))
         .route("/compare", get(comparison))
@@ -90,6 +94,14 @@ struct PlanQuery {
     form: Option<Form>,
     count: Option<usize>,
     role: Option<Role>,
+    sizes: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SizingQuery {
+    game: Game,
+    play: Option<String>,
+    form: Form,
 }
 
 #[derive(Deserialize)]
@@ -225,14 +237,31 @@ async fn preview(State(lab): State<Arc<Lab>>, Query(query): Query<PlanQuery>) ->
             "所选玩法不支持这个票型。".into(),
         ));
     }
+    let selection = query
+        .sizes
+        .as_deref()
+        .map(|sizes| sizing::prepare(query.game, play, form, sizes))
+        .transpose()
+        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
     let result = lab.preview(
         query.game,
         play,
         form,
         count,
         query.role.unwrap_or(Role::Primary),
+        selection.as_ref(),
     )?;
     Ok(Json(result).into_response())
+}
+
+async fn preview_sizing(Query(query): Query<SizingQuery>) -> ApiResult {
+    let play = query
+        .play
+        .as_deref()
+        .unwrap_or_else(|| query.game.default_play());
+    let options = sizing::options(query.game, play, query.form)
+        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
+    Ok(Json(options).into_response())
 }
 
 async fn archives(State(lab): State<Arc<Lab>>, Query(query): Query<GameQuery>) -> ApiResult {

@@ -1,0 +1,280 @@
+use super::{MAX_RECOMMENDED_TICKETS, ZoneSpec, manual, template};
+use crate::domain::{Form, Game, StructureKind};
+use anyhow::{Context, ensure};
+use serde::Serialize;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SizingOptions {
+    pub label: &'static str,
+    kind: StructureKind,
+    zones: Vec<ZoneOptions>,
+    unit_cost: u64,
+    max_tickets: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ZoneOptions {
+    label: &'static str,
+    range: usize,
+    total_min: usize,
+    total_max: usize,
+    fixed_min: usize,
+    fixed_max: usize,
+    default_fixed: usize,
+    default_pool: usize,
+    width: usize,
+}
+
+pub struct Selection {
+    pub(super) form: Form,
+    pub(super) label: &'static str,
+    pub(super) kind: StructureKind,
+    pub(super) specs: Vec<ZoneSpec>,
+    pub(super) key: String,
+}
+
+pub fn options(game: Game, play: &str, form: Form) -> anyhow::Result<SizingOptions> {
+    Ok(layout(game, play, form)?.0)
+}
+
+fn layout(game: Game, play: &str, form: Form) -> anyhow::Result<(SizingOptions, Vec<ZoneSpec>)> {
+    ensure!(form != Form::Single, "单式请直接选择注数。");
+    let schema = manual::schema(game, play, form)?;
+    let (kind, specs) = template(game, play, form);
+    let zones = specs
+        .iter()
+        .zip(schema.fields)
+        .map(|(spec, field)| ZoneOptions {
+            label: spec.label,
+            range: usize::from(spec.max - spec.min) + 1,
+            total_min: field.total_min,
+            total_max: field.total_max,
+            fixed_min: field.fixed_min,
+            fixed_max: field.fixed_max,
+            default_fixed: spec.fixed,
+            default_pool: spec.total - spec.fixed,
+            width: field.width,
+        })
+        .collect();
+    Ok((
+        SizingOptions {
+            label: schema.label,
+            kind,
+            zones,
+            unit_cost: schema.unit_cost,
+            max_tickets: MAX_RECOMMENDED_TICKETS,
+        },
+        specs,
+    ))
+}
+
+pub fn prepare(game: Game, play: &str, form: Form, input: &str) -> anyhow::Result<Selection> {
+    use StructureKind::*;
+
+    let (options, mut specs) = layout(game, play, form)?;
+    ensure!(
+        input.len() <= 6 * specs.len(),
+        "请为每个号码区填写有效个数。"
+    );
+    let sizes = input
+        .split(',')
+        .map(|part| {
+            let (fixed, pool) = part.split_once(':').context("号码个数格式无效。")?;
+            let fixed = fixed.parse::<usize>().context("胆码个数须为整数。")?;
+            let pool = pool.parse::<usize>().context("号码或拖码个数须为整数。")?;
+            Ok((fixed, pool))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    ensure!(sizes.len() == specs.len(), "请填写每个号码区或位置的个数。");
+
+    let mut count = 1_u128;
+    for ((spec, zone), &(fixed, pool)) in specs.iter_mut().zip(&options.zones).zip(&sizes) {
+        ensure!(
+            (zone.fixed_min..=zone.fixed_max).contains(&fixed),
+            "{}胆码个数应为 {} 至 {}。",
+            zone.label,
+            zone.fixed_min,
+            zone.fixed_max
+        );
+        let repeated = options.kind == Group3 && fixed == 2;
+        let minimum = zone.total_min.saturating_sub(fixed).max(1);
+        let maximum = zone.total_max.min(zone.range + usize::from(repeated)) - fixed;
+        ensure!(
+            (minimum..=maximum).contains(&pool),
+            "{}{}个数应为 {minimum} 至 {maximum}。",
+            zone.label,
+            if fixed == 0 { "号码" } else { "拖码" }
+        );
+
+        spec.fixed = fixed;
+        spec.total = fixed + pool;
+        spec.take = if repeated {
+            1
+        } else {
+            zone.width.saturating_sub(fixed)
+        };
+
+        let combinations = match options.kind {
+            Positions => pool as u128,
+            OrderedDantuo => {
+                let total = spec.total as u128;
+                if fixed == 1 {
+                    total.pow(3) - (total - 1).pow(3)
+                } else {
+                    6 * (total - 1)
+                }
+            }
+            Group3 if repeated => pool as u128,
+            Group3 => manual::combinations(pool, spec.take) * 2,
+            Sets | Group6 => manual::combinations(pool, spec.take),
+        };
+        count *= combinations;
+    }
+
+    if options.kind == Positions {
+        let required = if game == Game::Qxc && form != Form::MultipleBack {
+            &sizes[..6]
+        } else {
+            &sizes
+        };
+        ensure!(
+            required.iter().any(|&(_, pool)| pool > 1),
+            "{}至少有一个位置要选 2 个或更多号码。",
+            if required.len() == 6 {
+                "前六位"
+            } else {
+                "定位复式"
+            }
+        );
+    }
+    ensure!(
+        count <= MAX_RECOMMENDED_TICKETS as u128,
+        "会展开 {count} 注，超过单次推荐 {MAX_RECOMMENDED_TICKETS} 注的上限。请减少号码个数。"
+    );
+    let key = sizes
+        .iter()
+        .map(|(fixed, pool)| format!("{fixed}x{pool}"))
+        .collect::<Vec<_>>()
+        .join("-");
+    Ok(Selection {
+        form,
+        label: options.label,
+        kind: options.kind,
+        specs,
+        key,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        domain::Role,
+        games::{Request, forms::generate_sized},
+    };
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn configurable_forms_expand_the_quoted_size_with_legal_numbers() -> anyhow::Result<()> {
+        let cases = [
+            (
+                Game::Ssq,
+                "standard",
+                Form::MultipleBoth,
+                "0:8,0:2",
+                56,
+                200,
+            ),
+            (Game::Dlt, "add", Form::DantuoBoth, "4:4,1:3", 12, 300),
+            (Game::Fc3d, "group3", Form::Dantuo, "2:5", 5, 200),
+            (Game::Fc3d, "direct", Form::Dantuo, "2:3", 24, 200),
+            (Game::Kl8, "pick2", Form::Dantuo, "1:12", 12, 200),
+            (Game::Pl3, "group6", Form::Dantuo, "2:5", 5, 200),
+            (
+                Game::Pl5,
+                "standard",
+                Form::Multiple,
+                "0:1,0:1,0:1,0:1,0:4",
+                4,
+                200,
+            ),
+            (
+                Game::Qxc,
+                "standard",
+                Form::MultipleBoth,
+                "0:2,0:1,0:1,0:1,0:1,0:1,0:3",
+                6,
+                200,
+            ),
+            (Game::Qlc, "standard", Form::Multiple, "0:10", 120, 200),
+        ];
+        for (game, play, form, input, count, unit_cost) in cases {
+            let selection = prepare(game, play, form, input)?;
+            for role in Role::ALL {
+                let request = Request {
+                    game,
+                    issue: "2026138",
+                    play,
+                    count: 8,
+                    role,
+                    history: &[],
+                };
+                let plan = generate_sized(&request, &selection)?;
+                assert_eq!(
+                    (plan.tickets.len(), plan.cost),
+                    (count, count as u64 * unit_cost),
+                    "{game} {form:?}"
+                );
+                assert_eq!(plan.tickets.iter().collect::<BTreeSet<_>>().len(), count);
+                let structure = plan.structure.unwrap();
+                for (i, zone) in structure.zones.iter().enumerate() {
+                    assert_eq!(
+                        (zone.fixed.len(), zone.pool.len()),
+                        (
+                            selection.specs[i].fixed,
+                            selection.specs[i].total - selection.specs[i].fixed
+                        )
+                    );
+                }
+                if play == "group3" {
+                    let fixed = &structure.zones[0].fixed;
+                    assert_eq!(fixed[0], fixed[1]);
+                    assert!(
+                        plan.tickets.iter().all(|ticket| ticket
+                            .main
+                            .iter()
+                            .filter(|&&n| n == fixed[0])
+                            .count()
+                            == 2)
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_illegal_sizes_before_trying_to_expand() {
+        assert!(prepare(Game::Ssq, "standard", Form::MultipleFront, "0:8,0:2").is_err());
+        assert!(prepare(Game::Ssq, "standard", Form::Dantuo, "6:2,0:1").is_err());
+        assert!(
+            prepare(
+                Game::Qxc,
+                "standard",
+                Form::MultipleBoth,
+                "0:1,0:1,0:1,0:1,0:1,0:1,0:4"
+            )
+            .is_err()
+        );
+        assert!(
+            prepare(Game::Ssq, "standard", Form::MultipleBoth, "0:33,0:16")
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("512")
+        );
+        assert!(prepare(Game::Pl3, "group3", Form::Dantuo, "1:1").is_err());
+    }
+}

@@ -1,7 +1,10 @@
 use crate::{
     domain::{Form, Game, Money, StructureKind, Ticket},
     games::{
-        forms::manual::{self, EntryNumbers, EntrySchema},
+        forms::{
+            MAX_RECOMMENDED_TICKETS,
+            manual::{self, EntryNumbers, EntrySchema},
+        },
         settle_ticket,
     },
     store::RecordedDraw,
@@ -59,7 +62,10 @@ impl Purchase {
         let tickets = match self.numbers {
             Numbers::Manual { groups } => schema.tickets(game, self.form, groups)?,
             Numbers::Recommendation { tickets } => {
-                ensure!((1..=512).contains(&tickets.len()), "请选择实际购买的号码。");
+                ensure!(
+                    (1..=MAX_RECOMMENDED_TICKETS).contains(&tickets.len()),
+                    "请选择实际购买的号码。"
+                );
                 let single = manual::schema(game, play, Form::Single)?;
                 tickets
                     .into_iter()

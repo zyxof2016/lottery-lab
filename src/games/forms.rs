@@ -6,6 +6,9 @@ use crate::domain::{
 use std::collections::BTreeSet;
 
 pub mod manual;
+pub mod sizing;
+
+pub const MAX_RECOMMENDED_TICKETS: usize = 512;
 
 pub fn options(game: Game, play: &str) -> Vec<(Form, &'static str)> {
     use Form::*;
@@ -236,12 +239,36 @@ pub fn generate_form(request: &Request<'_>, form: Form) -> anyhow::Result<Plan> 
     if form == Form::Single {
         return generate(request);
     }
+    let (kind, specs) = template(request.game, request.play, form);
+    generate_structured(request, form, label, kind, specs, None)
+}
 
+pub fn generate_sized(
+    request: &Request<'_>,
+    selection: &sizing::Selection,
+) -> anyhow::Result<Plan> {
+    generate_structured(
+        request,
+        selection.form,
+        selection.label,
+        selection.kind,
+        selection.specs.clone(),
+        Some(&selection.key),
+    )
+}
+
+fn generate_structured(
+    request: &Request<'_>,
+    form: Form,
+    label: &'static str,
+    kind: StructureKind,
+    specs: Vec<ZoneSpec>,
+    sizing_key: Option<&str>,
+) -> anyhow::Result<Plan> {
     let mut plan = generate(&Request {
         count: 12,
         ..*request
     })?;
-    let (kind, specs) = template(request.game, request.play, form);
     let mut rng = request.rng(form.code());
     let zones = specs
         .into_iter()
@@ -271,8 +298,12 @@ pub fn generate_form(request: &Request<'_>, form: Form) -> anyhow::Result<Plan> 
             let mut rest: Vec<_> = (spec.min..=spec.max).map(|n| (rng.next(), n)).collect();
             rest.sort_unstable();
             rest.into_iter().for_each(|(_, n)| push(n));
-            values.truncate(spec.total);
-            let mut pool = values.split_off(spec.fixed);
+            let duplicate = usize::from(kind == StructureKind::Group3 && spec.fixed == 2);
+            values.truncate(spec.total - duplicate);
+            let mut pool = values.split_off(spec.fixed - duplicate);
+            if duplicate == 1 {
+                values.push(values[0]);
+            }
             values.sort_unstable();
             pool.sort_unstable();
             NumberZone {
@@ -299,6 +330,9 @@ pub fn generate_form(request: &Request<'_>, form: Form) -> anyhow::Result<Plan> 
         "按{label}规则完整展开 {count} 注，按每注 {} 元计算模拟成本。",
         each / 100
     )];
+    if sizing_key.is_some() {
+        reasons.push("按你指定的胆码、拖码或各位置的号码个数生成。".into());
+    }
     if request.role == Role::Baseline {
         plan.name = "同票型随机对照".into();
         reasons.push("在各号码区或数字位置内均匀选取号码，使用相同票型和注数。".into());
@@ -307,12 +341,18 @@ pub fn generate_form(request: &Request<'_>, form: Form) -> anyhow::Result<Plan> 
             "先按「{}」生成 12 注作为选号参考，再按原候选顺序取各区号码。",
             plan.name
         ));
+        if sizing_key.is_some() {
+            reasons.push("策略候选数量不足时，按期次固定的顺序补足号码。".into());
+        }
         if structure.zones.iter().any(|zone| !zone.fixed.is_empty()) {
             reasons.push("按选号顺序取胆码和拖码。每注均保留胆码，拖码按玩法组成其余号码。".into());
         }
     }
     let ticket_reason = match kind {
         StructureKind::Positions => "从每个对应位置取一个数字，顺序与原位置一致。",
+        StructureKind::Group3 if structure.zones[0].fixed.len() == 2 => {
+            "两个胆码为同一数字，作为每注的重号，并配一个拖码。"
+        }
         StructureKind::Group3 => "选出的两个不同数字各轮流作为重号，形成两注组选3。",
         StructureKind::Group6 => "由三个不同的数字组成，保留指定胆码。",
         StructureKind::OrderedDantuo => "在各位置用胆码和拖码排列，并至少保留一次胆码。",
@@ -321,7 +361,10 @@ pub fn generate_form(request: &Request<'_>, form: Form) -> anyhow::Result<Plan> 
 
     plan.form = form;
     plan.structure = Some(structure);
-    plan.version = format!("{}-{}-v1", plan.version, form.code());
+    plan.version = match sizing_key {
+        Some(key) => format!("{}-{}-custom-{key}-v1", plan.version, form.code()),
+        None => format!("{}-{}-v1", plan.version, form.code()),
+    };
     plan.tickets = tickets;
     plan.cost = count as u64 * each;
     plan.reasons = reasons;

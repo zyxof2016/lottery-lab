@@ -27,13 +27,13 @@ pub struct EntryField {
     label: &'static str,
     min: u8,
     max: u8,
-    fixed_min: usize,
-    fixed_max: usize,
+    pub(super) fixed_min: usize,
+    pub(super) fixed_max: usize,
     repeat_fixed: bool,
-    total_min: usize,
-    total_max: usize,
+    pub(super) total_min: usize,
+    pub(super) total_max: usize,
     #[serde(skip)]
-    width: usize,
+    pub(super) width: usize,
 }
 
 pub fn schema(game: Game, play: &str, form: Form) -> anyhow::Result<EntrySchema> {
@@ -248,7 +248,7 @@ impl EntrySchema {
     }
 }
 
-fn combinations(n: usize, k: usize) -> u128 {
+pub(super) fn combinations(n: usize, k: usize) -> u128 {
     (0..k).fold(1, |count, i| count * (n - i) as u128 / (i + 1) as u128)
 }
 

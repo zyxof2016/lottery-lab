@@ -190,7 +190,7 @@ export function StructureSummary({ structure, game }: { structure: TicketStructu
       {structure.zones.map(zone => <div className="structure-zone" key={zone.label}>
         <strong>{zone.label}</strong>
         {!!zone.fixed.length && <div className="structure-line">
-          <span>胆码</span><div className="structure-numbers bankers">{zone.fixed.map(n => <b key={n}>{pad(n, game)}</b>)}</div>
+          <span>胆码</span><div className="structure-numbers bankers">{zone.fixed.map((n, i) => <b key={i}>{pad(n, game)}</b>)}</div>
         </div>}
         <div className="structure-line">
           {structure.kind !== 'positions' && <span>{zone.fixed.length ? '拖码' : '号码'}</span>}
