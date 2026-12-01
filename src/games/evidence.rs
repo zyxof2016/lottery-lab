@@ -23,7 +23,11 @@ pub fn legacy_order(game: Game, plan: &Plan) -> Vec<String> {
         single_order(game, &plan.play, plan.role)
     } else if plan.form != Form::Single && plan.version == format!("{base}-{}-v1", plan.form.code())
     {
-        super::forms::selection_order(plan.role, plan.ticket_reasons.first().map(String::as_str))
+        super::forms::selection_order(
+            game,
+            plan.role,
+            plan.ticket_reasons.first().map(String::as_str),
+        )
     } else {
         vec![]
     }

@@ -405,7 +405,7 @@ fn generate_structured(
     plan.reasons = reasons;
     plan.ticket_reasons = vec![ticket_reason.into(); count];
     plan.trace = Trace {
-        selection_order: selection_order(request.role, Some(ticket_reason)),
+        selection_order: selection_order(request.game, request.role, Some(ticket_reason)),
         sample_size: plan.trace.sample_size,
         pool_evidence,
         ..Trace::default()
@@ -413,12 +413,17 @@ fn generate_structured(
     Ok(plan)
 }
 
-pub(super) fn selection_order(role: Role, ticket_reason: Option<&str>) -> Vec<String> {
+pub(super) fn selection_order(game: Game, role: Role, ticket_reason: Option<&str>) -> Vec<String> {
     let mut order = if role == Role::Baseline {
         vec!["按各号码区或位置的合法号码范围，用期次种子打乱顺序。".into()]
     } else {
         vec![
-            "先按本彩种策略生成 12 注参考票。双色球红球先读完整频次榜。其他区或位置按参考票的入选次序，读取其中首次出现的号码。".into(),
+            if game == Game::Ssq {
+                "先按双色球策略生成 12 注参考票。红球区按完整频次榜取号，蓝球区按参考票的入选次序取号。".into()
+            } else {
+                "先生成 12 注策略参考票。各区或位置按参考票的入选次序，读取其中首次出现的号码。"
+                    .into()
+            },
             "同区去重，参考号码不足时按期次种子补位。".into(),
         ]
     };
@@ -635,17 +640,20 @@ pub(super) fn pool_note(plan: &Plan, index: usize, number: u8) -> String {
     let Some(evidence) = plan.trace.pool_evidence.get(index) else {
         return String::new();
     };
+    let distinct = evidence
+        .picks
+        .iter()
+        .map(|pick| pick.number)
+        .collect::<BTreeSet<_>>()
+        .len();
     if plan.role == Role::Baseline {
-        return format!(
-            "本区按期次种子抽取 {} 个号码，这个号码没有抽到。",
-            evidence.picks.len()
-        );
+        return format!("本区按期次种子抽取 {} 个号码，这个号码没有抽到。", distinct);
     }
     match evidence.reference.iter().position(|&n| n == number) {
         Some(index) => format!(
             "该号码在本区参考顺序排第 {}，实际只取 {} 个。",
             index + 1,
-            evidence.picks.len()
+            distinct
         ),
         None => "该号码没有进入本区的参考顺序，补位也未取到。".into(),
     }
