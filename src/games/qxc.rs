@@ -81,6 +81,7 @@ pub fn generate(request: &Request<'_>) -> Plan {
         reasons,
         Trace {
             candidate_count: Some(candidates.len()),
+            sampled: candidates.into_iter().collect(),
             ..Trace::default()
         },
     )
@@ -117,7 +118,10 @@ pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {
         results.push(Diagnosis::new(
             Some(last),
             "末位未覆盖",
-            format!("开奖号码末位 {last} 在封存票组中出现 0 次。"),
+            format!(
+                "开奖号码末位 {last} 在票组中出现 0 次。{}",
+                super::evidence::sample_note(plan, last, true)
+            ),
         ));
     } else if plan.tickets.iter().any(|ticket| ticket.main == draw.main)
         && !plan

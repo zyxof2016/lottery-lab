@@ -1,4 +1,5 @@
 mod dlt;
+mod evidence;
 mod fc3d;
 pub mod forms;
 pub(crate) mod kl8;
@@ -9,6 +10,7 @@ mod qxc;
 mod ssq;
 
 use crate::domain::{Diagnosis, Draw, Form, Game, Outcome, Plan, PlanResult, Role, Ticket, Trace};
+pub use evidence::legacy_order;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashSet};
 
@@ -41,8 +43,9 @@ impl Request<'_> {
         tickets: Vec<Ticket>,
         reasons: Vec<String>,
         ticket_reasons: Vec<String>,
-        trace: Trace,
+        mut trace: Trace,
     ) -> Plan {
+        trace.selection_order = evidence::single_order(self.game, self.play, self.role);
         Plan {
             play: self.play.into(),
             form: Form::Single,
@@ -135,20 +138,7 @@ pub fn settle(game: Game, plan: &Plan, draw: &Draw) -> PlanResult {
             .count()
     };
 
-    let diagnoses = if let Some(structure) = &plan.structure {
-        forms::diagnose(plan, draw, structure)
-    } else {
-        match game {
-            Game::Ssq => ssq::diagnose(plan, draw),
-            Game::Dlt => dlt::diagnose(plan, draw),
-            Game::Fc3d => fc3d::diagnose(plan, draw),
-            Game::Kl8 => kl8::diagnose(plan, draw),
-            Game::Qlc => qlc::diagnose(plan, draw),
-            Game::Qxc => qxc::diagnose(plan, draw),
-            Game::Pl5 => pl5::diagnose(plan, draw),
-            Game::Pl3 => pl3::diagnose(plan, draw),
-        }
-    };
+    let diagnoses = diagnose(plan, draw);
 
     PlanResult {
         play: plan.play.clone(),
@@ -170,6 +160,25 @@ pub fn settle(game: Game, plan: &Plan, draw: &Draw) -> PlanResult {
     }
 }
 
+pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {
+    let mut rows = if let Some(structure) = &plan.structure {
+        forms::diagnose(plan, draw, structure)
+    } else {
+        match draw.game {
+            Game::Ssq => ssq::diagnose(plan, draw),
+            Game::Dlt => dlt::diagnose(plan, draw),
+            Game::Fc3d => fc3d::diagnose(plan, draw),
+            Game::Kl8 => kl8::diagnose(plan, draw),
+            Game::Qlc => qlc::diagnose(plan, draw),
+            Game::Qxc => qxc::diagnose(plan, draw),
+            Game::Pl5 => pl5::diagnose(plan, draw),
+            Game::Pl3 => pl3::diagnose(plan, draw),
+        }
+    };
+    evidence::append_coverage(plan, draw, &mut rows);
+    rows
+}
+
 fn overlap(a: &[u8], b: &[u8]) -> usize {
     a.iter().filter(|n| b.contains(n)).count()
 }
@@ -189,12 +198,26 @@ fn position_diagnoses(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {
         .enumerate()
         .filter(|&(i, digit)| !plan.tickets.iter().any(|ticket| ticket.main[i] == digit))
         .map(|(i, digit)| {
+            let counts = plan.tickets.iter().filter(|ticket| ticket.main.iter().enumerate().any(|(position, &value)| position != i && value == digit)).count();
+            let evidence = if let Some(ranking) = plan.trace.position_scores.get(i) {
+                ranking.iter().enumerate().find(|(_, row)| row.digit == digit).map(|(index, row)| {
+                    let metric = if plan.role == Role::Challenger { "遗漏计分" } else { "出现次数" };
+                    format!("该位排第 {}，{metric} {}。轮换时没有取到这个名次。", index + 1, row.score)
+                }).unwrap_or_default()
+            } else if plan.structure.is_some() {
+                forms::pool_note(plan, i, digit)
+            } else if !plan.trace.sampled.is_empty() {
+                let sampled = plan.trace.sampled.iter().filter(|ticket| ticket.main[i] == digit).count();
+                format!("候选样本中有 {sampled} 注在该位含此数字。")
+            } else {
+                String::new()
+            };
             Diagnosis::new(
                 Some(digit),
                 "位置未覆盖",
                 format!(
-                    "开奖号码第 {} 位的数字 {digit} 没有在封存票组的对应位置出现。",
-                    i + 1
+                    "开奖第 {} 位为 {digit}，票组同位出现 0 次，另有 {counts} 注在其他位置出现该数字。{evidence}",
+                    i + 1,
                 ),
             )
         })
@@ -283,7 +306,9 @@ fn baseline(request: &Request<'_>, mut sample: impl FnMut(&mut Random) -> Ticket
         "uniform-v1",
         tickets,
         vec!["在本玩法合法单注空间中均匀抽取，排除重复注，按相同注数对照。".into()],
-        vec![],
+        (1..=request.count)
+            .map(|i| format!("这是固定种子抽样后保留的第 {i} 个不同单式组合。"))
+            .collect(),
         Trace::default(),
     )
 }

@@ -282,6 +282,33 @@ pub struct Candidate {
     pub occurrences: usize,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DigitScore {
+    pub digit_frequency: usize,
+    pub sum_bonus: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PositionScore {
+    pub digit: u8,
+    pub score: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PoolPick {
+    pub number: u8,
+    pub banker: bool,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PoolEvidence {
+    pub label: String,
+    pub picks: Vec<PoolPick>,
+    pub reference: Vec<u8>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Trace {
@@ -293,6 +320,22 @@ pub struct Trace {
     pub ranked_codes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidate_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selection_order: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_size: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub digit_scores: Vec<DigitScore>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_sum: Option<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub position_scores: Vec<Vec<PositionScore>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sampled: Vec<Ticket>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segment_samples: Vec<Vec<u32>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pool_evidence: Vec<PoolEvidence>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

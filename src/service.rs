@@ -392,18 +392,8 @@ impl Lab {
                 let results = Role::ALL
                     .into_iter()
                     .map(|role| {
-                        let plan = games::forms::generate_form(
-                            &Request {
-                                game,
-                                issue: &draw.issue,
-                                play,
-                                count: ARCHIVE_TICKETS,
-                                role,
-                                history: &history[..index],
-                            },
-                            form,
-                        )?;
-                        Ok(games::settle(game, &plan, draw))
+                        replay_plan(play, form, role, draw, &history[..index])
+                            .map(|(_, result)| result)
                     })
                     .collect::<anyhow::Result<Vec<_>>>()?;
                 rows.push(ComparisonRow::new(draw, results));
@@ -454,6 +444,59 @@ impl Lab {
             metrics,
         })
     }
+
+    pub fn replay(
+        &self,
+        game: Game,
+        issue: &str,
+        play: &str,
+        form: Form,
+        role: Role,
+        limit: usize,
+    ) -> anyhow::Result<Option<ReplayDetail>> {
+        let mut records = self.store()?.history(game, limit + 40)?;
+        records.reverse();
+        let first = records.len().saturating_sub(limit).max(10);
+        let Some(index) = (first..records.len()).find(|&i| records[i].draw.issue == issue) else {
+            return Ok(None);
+        };
+        let draw = records[index].clone();
+        let history: Vec<_> = records
+            .into_iter()
+            .take(index)
+            .map(|row| row.draw)
+            .collect();
+        let (plan, result) = replay_plan(play, form, role, &draw.draw, &history)?;
+        Ok(Some(ReplayDetail {
+            input_issue: history.last().unwrap().issue.clone(),
+            guide: crate::calculator::guide(game, play, Some(&draw.draw)),
+            draw,
+            plan,
+            result,
+        }))
+    }
+}
+
+fn replay_plan(
+    play: &str,
+    form: Form,
+    role: Role,
+    draw: &Draw,
+    history: &[Draw],
+) -> anyhow::Result<(Plan, PlanResult)> {
+    let plan = games::forms::generate_form(
+        &Request {
+            game: draw.game,
+            issue: &draw.issue,
+            play,
+            count: ARCHIVE_TICKETS,
+            role,
+            history,
+        },
+        form,
+    )?;
+    let result = games::settle(draw.game, &plan, draw);
+    Ok((plan, result))
 }
 
 #[derive(Serialize)]
@@ -500,6 +543,16 @@ pub struct Preview {
     pub input_issue: String,
     pub plan: Plan,
     pub frozen: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayDetail {
+    input_issue: String,
+    draw: RecordedDraw,
+    plan: Plan,
+    result: PlanResult,
+    guide: crate::calculator::Guide,
 }
 
 #[derive(Serialize)]

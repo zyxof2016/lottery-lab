@@ -14,15 +14,15 @@ use axum::{
     routing::{get, post},
 };
 use chrono::Utc;
-use domain::{Form, Game, Role};
+use domain::{Diagnosis, Form, Game, Role};
 use games::forms::{
     manual::{self, EntryNumbers},
     sizing,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use service::Lab;
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf, sync::Arc};
 use tower_http::services::ServeDir;
 
 #[tokio::main]
@@ -47,6 +47,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/archives", get(archives))
         .route("/archives/{game}/{issue}", get(archive))
         .route("/compare", get(comparison))
+        .route("/replay/{game}/{issue}", get(replay))
         .route("/sync", post(sync))
         .with_state(lab);
     let app = Router::new()
@@ -111,6 +112,32 @@ struct CompareQuery {
     form: Option<Form>,
     historical: Option<bool>,
     limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct ReplayQuery {
+    play: Option<String>,
+    form: Option<Form>,
+    role: Option<Role>,
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ArchiveExplanation {
+    play: String,
+    form: Form,
+    role: Role,
+    selection_order: Vec<String>,
+    diagnoses: Option<Vec<Diagnosis>>,
+}
+
+#[derive(Serialize)]
+struct ArchiveView {
+    #[serde(flatten)]
+    detail: store::ArchiveDetail,
+    explanations: Vec<ArchiveExplanation>,
+    guides: BTreeMap<String, calculator::Guide>,
 }
 
 #[derive(Deserialize)]
@@ -243,7 +270,7 @@ async fn preview(State(lab): State<Arc<Lab>>, Query(query): Query<PlanQuery>) ->
         .map(|sizes| sizing::prepare(query.game, play, form, sizes))
         .transpose()
         .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
-    let result = lab.preview(
+    let mut result = lab.preview(
         query.game,
         play,
         form,
@@ -251,6 +278,11 @@ async fn preview(State(lab): State<Arc<Lab>>, Query(query): Query<PlanQuery>) ->
         query.role.unwrap_or(Role::Primary),
         selection.as_ref(),
     )?;
+    if let Some(row) = &mut result
+        && row.plan.trace.selection_order.is_empty()
+    {
+        row.plan.trace.selection_order = games::legacy_order(query.game, &row.plan);
+    }
     Ok(Json(result).into_response())
 }
 
@@ -275,22 +307,59 @@ async fn archive(
     State(lab): State<Arc<Lab>>,
     Path((game, issue)): Path<(Game, String)>,
 ) -> ApiResult {
-    let result = lab
+    let detail = lab
         .store()?
         .archive(game, &issue)?
         .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "该期没有冻结档案。".into()))?;
-    Ok(Json(result).into_response())
+    let mut guides = BTreeMap::new();
+    let mut explanations = Vec::new();
+    for plan in &detail.archive.capture.plans {
+        if let Some(draw) = &detail.draw {
+            guides
+                .entry(plan.play.clone())
+                .or_insert_with(|| calculator::guide(game, &plan.play, Some(&draw.draw)));
+        }
+        if plan.trace.selection_order.is_empty() {
+            let diagnoses = detail
+                .draw
+                .as_ref()
+                .filter(|_| {
+                    detail.results.iter().any(|row| {
+                        row.play == plan.play
+                            && row.form == plan.form
+                            && row.role == plan.role
+                            && row.version == plan.version
+                    })
+                })
+                .map(|draw| games::diagnose(plan, &draw.draw));
+            explanations.push(ArchiveExplanation {
+                play: plan.play.clone(),
+                form: plan.form,
+                role: plan.role,
+                selection_order: games::legacy_order(game, plan),
+                diagnoses,
+            });
+        }
+    }
+    Ok(Json(ArchiveView {
+        detail,
+        explanations,
+        guides,
+    })
+    .into_response())
 }
 
-async fn comparison(State(lab): State<Arc<Lab>>, Query(query): Query<CompareQuery>) -> ApiResult {
-    let play = query
-        .play
-        .unwrap_or_else(|| query.game.default_play().to_owned());
-    if !query.game.plays().iter().any(|(id, _)| id == &play) {
+fn review_options(
+    game: Game,
+    play: Option<String>,
+    form: Option<Form>,
+) -> Result<(String, Form), ApiError> {
+    let play = play.unwrap_or_else(|| game.default_play().to_owned());
+    if !game.plays().iter().any(|(id, _)| id == &play) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "请选择有效玩法。".into()));
     }
-    let form = query.form.unwrap_or_default();
-    if !games::forms::options(query.game, &play)
+    let form = form.unwrap_or_default();
+    if !games::forms::options(game, &play)
         .iter()
         .any(|(id, _)| *id == form)
     {
@@ -299,6 +368,11 @@ async fn comparison(State(lab): State<Arc<Lab>>, Query(query): Query<CompareQuer
             "所选玩法不支持这个票型。".into(),
         ));
     }
+    Ok((play, form))
+}
+
+async fn comparison(State(lab): State<Arc<Lab>>, Query(query): Query<CompareQuery>) -> ApiResult {
+    let (play, form) = review_options(query.game, query.play, query.form)?;
     let result = tokio::task::spawn_blocking(move || {
         lab.compare(
             query.game,
@@ -310,6 +384,28 @@ async fn comparison(State(lab): State<Arc<Lab>>, Query(query): Query<CompareQuer
     })
     .await
     .map_err(anyhow::Error::from)??;
+    Ok(Json(result).into_response())
+}
+
+async fn replay(
+    State(lab): State<Arc<Lab>>,
+    Path((game, issue)): Path<(Game, String)>,
+    Query(query): Query<ReplayQuery>,
+) -> ApiResult {
+    let (play, form) = review_options(game, query.play, query.form)?;
+    let result = tokio::task::spawn_blocking(move || {
+        lab.replay(
+            game,
+            &issue,
+            &play,
+            form,
+            query.role.unwrap_or(Role::Primary),
+            query.limit.unwrap_or(20).clamp(1, 50),
+        )
+    })
+    .await
+    .map_err(anyhow::Error::from)??
+    .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "该期不在当前历史回放范围内。".into()))?;
     Ok(Json(result).into_response())
 }
 

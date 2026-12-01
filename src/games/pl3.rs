@@ -94,17 +94,20 @@ pub fn generate(request: &Request<'_>) -> Plan {
                 }
             })
             .unwrap();
-        let explanation = if challenger {
-            format!(
-                "本注和值 {total} 在此前入选票组中出现 {} 次，优先补上较少出现的和值。",
-                sum_uses[*total as usize]
-            )
+        let rank = ranked
+            .iter()
+            .position(|(candidate, _, _, _)| candidate == numbers)
+            .unwrap()
+            + 1;
+        let rotation = if challenger {
+            format!("该和值此前入选 {} 次。", sum_uses[*total as usize])
         } else {
-            format!(
-                "本注和值 {total} 与参考和值相差 {}，跨度 {span}。",
-                total.abs_diff(median)
-            )
+            String::new()
         };
+        let explanation = format!(
+            "基础排序第 {rank}，和值 {total} 距参考值 {median} 差 {}，跨度 {span}。{rotation}",
+            total.abs_diff(median)
+        );
         sum_uses[*total as usize] += 1;
         reasons.push(explanation);
         tickets.push(Ticket::new(numbers.clone(), vec![]));
@@ -136,6 +139,8 @@ pub fn generate(request: &Request<'_>) -> Plan {
         reasons,
         Trace {
             candidate_count: Some(ranked.len()),
+            sample_size: Some(recent.len()),
+            reference_sum: Some(median),
             ranked_codes: ranked
                 .iter()
                 .map(|(numbers, _, _, _)| code(numbers))
@@ -180,7 +185,11 @@ pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {
             return vec![Diagnosis::new(
                 None,
                 "玩法形态不适用",
-                format!("开奖结果 {} 不符合所选的组选形态。", code(&numbers)),
+                format!(
+                    "开奖结果 {} 含 {} 种不同数字，本玩法要求 {expected} 种。",
+                    code(&numbers),
+                    shape(&numbers)
+                ),
             )];
         }
         numbers.sort_unstable();
@@ -195,15 +204,42 @@ pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {
         .iter()
         .position(|value| value == &target)
     {
+        let target_sum = sum(&numbers);
+        let reference = plan
+            .trace
+            .reference_sum
+            .map(|value| {
+                let span = numbers.iter().max().unwrap() - numbers.iter().min().unwrap();
+                format!(
+                    "和值 {target_sum}，与参考值 {value} 相差 {}，跨度 {span}。",
+                    target_sum.abs_diff(value)
+                )
+            })
+            .unwrap_or_default();
         let suffix = if plan.role == Role::Challenger {
-            "实验策略还根据各和值的入选次数逐注调整。"
+            if let Some((last, earlier)) = plan.tickets.split_last() {
+                let last_sum = sum(&last.main);
+                let target_count = earlier
+                    .iter()
+                    .filter(|ticket| sum(&ticket.main) == target_sum)
+                    .count();
+                let last_count = earlier
+                    .iter()
+                    .filter(|ticket| sum(&ticket.main) == last_sum)
+                    .count();
+                format!(
+                    "选最后一注前，目标和值已有 {target_count} 注，入选和值 {last_sum} 原有 {last_count} 注。先看次数，再看基础排名。"
+                )
+            } else {
+                String::new()
+            }
         } else {
-            ""
+            format!("本方案按基础排名取前 {} 名。", plan.tickets.len())
         };
         (
             "未进入最终票组",
             format!(
-                "组合 {target} 在和值与跨度的基础排序中为第 {}，没有进入实际票组。{suffix}",
+                "组合 {target} 在和值与跨度的基础排序中为第 {}，没有进入最终票组。{reference}{suffix}",
                 index + 1
             ),
         )

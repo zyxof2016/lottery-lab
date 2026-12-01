@@ -1,5 +1,5 @@
 use super::{Request, baseline};
-use crate::domain::{Diagnosis, Draw, Outcome, Plan, Role, Ticket, Trace};
+use crate::domain::{Diagnosis, DigitScore, Draw, Outcome, Plan, Role, Ticket, Trace};
 
 fn shape(digits: &[u8]) -> usize {
     digits
@@ -68,32 +68,54 @@ pub fn generate(request: &Request<'_>) -> Plan {
                 .map(|(i, &digit)| frequency[if direct { i } else { 0 }][digit as usize])
                 .sum();
             let sum = digits.iter().map(|&digit| digit as usize).sum::<usize>();
-            let score = if challenger {
-                digit_score + sum_frequency[sum] * 2
+            let sum_bonus = if challenger {
+                sum_frequency[sum] * 2
             } else {
-                digit_score
+                0
             };
-            (digits, score, rng.next())
+            let parts = DigitScore {
+                digit_frequency: digit_score,
+                sum_bonus,
+            };
+            (digits, digit_score + sum_bonus, rng.next(), parts)
         })
         .collect();
-    ranking.sort_by_key(|(_, score, tie)| (std::cmp::Reverse(*score), *tie));
+    ranking.sort_by_key(|(_, score, tie, _)| (std::cmp::Reverse(*score), *tie));
 
     let explanation = ranking
         .iter()
         .take(request.count)
         .enumerate()
-        .map(|(i, (digits, score, _))| {
+        .map(|(i, (digits, score, _, parts))| {
+            let values = digits
+                .iter()
+                .enumerate()
+                .map(|(index, &digit)| {
+                    frequency[if direct { index } else { 0 }][digit as usize].to_string()
+                })
+                .collect::<Vec<_>>()
+                .join("＋");
+            let sum: usize = digits.iter().map(|&digit| digit as usize).sum();
+            let bonus = if challenger {
+                format!(
+                    "，和值 {sum} 出现 {} 次，加 {} 分",
+                    sum_frequency[sum], parts.sum_bonus
+                )
+            } else {
+                String::new()
+            };
             format!(
-                "号码组合 {} 在该玩法排第 {}，排序分 {score}。",
+                "组合 {} 排第 {}。数字频次为 {values}，合计 {}{bonus}，总分 {score}。",
                 code(digits),
-                i + 1
+                i + 1,
+                parts.digit_frequency
             )
         })
         .collect();
     let tickets = ranking
         .iter()
         .take(request.count)
-        .map(|(digits, _, _)| Ticket::new(digits.clone(), vec![]))
+        .map(|(digits, _, _, _)| Ticket::new(digits.clone(), vec![]))
         .collect();
     let space = ranking.len();
     request.plan(
@@ -116,8 +138,16 @@ pub fn generate(request: &Request<'_>) -> Plan {
         ],
         explanation,
         Trace {
-            ranked_codes: ranking.iter().map(|(digits, _, _)| code(digits)).collect(),
+            ranked_codes: ranking
+                .iter()
+                .map(|(digits, _, _, _)| code(digits))
+                .collect(),
+            digit_scores: ranking
+                .iter()
+                .map(|(_, _, _, parts)| parts.clone())
+                .collect(),
             candidate_count: Some(space),
+            sample_size: Some(recent.len()),
             ..Trace::default()
         },
     )
@@ -170,7 +200,11 @@ pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {
         return vec![Diagnosis::new(
             None,
             "玩法形态不适用",
-            format!("开奖号码 {target} 的数字形态不属于这个组选玩法。"),
+            format!(
+                "开奖号码 {target} 含 {} 种不同数字，本玩法要求 {} 种。",
+                shape(&digits),
+                if plan.play == "group3" { 2 } else { 3 }
+            ),
         )];
     }
     if let Some(index) = plan
@@ -179,11 +213,42 @@ pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {
         .iter()
         .position(|candidate| candidate == &target)
     {
+        let scores = plan
+            .trace
+            .digit_scores
+            .get(index)
+            .map(|row| {
+                let cutoff = plan.trace.digit_scores.get(plan.tickets.len() - 1);
+                let score = row.digit_frequency + row.sum_bonus;
+                let bonus = if plan.role == Role::Challenger {
+                    format!("、和值加分 {}", row.sum_bonus)
+                } else {
+                    String::new()
+                };
+                let cutoff_note = cutoff
+                    .map(|last| {
+                        let minimum = last.digit_frequency + last.sum_bonus;
+                        if minimum == score {
+                            format!("与最后入选组合同为 {score} 分，期次种子的同分顺序靠后。")
+                        } else {
+                            format!(
+                                "最后入选组合为 {minimum} 分，相差 {} 分。",
+                                minimum.saturating_sub(score)
+                            )
+                        }
+                    })
+                    .unwrap_or_default();
+                format!(
+                    "数字频次和 {}{bonus}，总分 {score}。{cutoff_note}",
+                    row.digit_frequency
+                )
+            })
+            .unwrap_or_default();
         return vec![Diagnosis::new(
             None,
             "排名未入选",
             format!(
-                "开奖号码对应组合 {target} 当时排第 {}，本方案只选前 {} 注。",
+                "开奖号码对应组合 {target} 排第 {}，本方案只选前 {} 注。{scores}",
                 index + 1,
                 plan.tickets.len()
             ),

@@ -1,6 +1,12 @@
 use super::{Request, add_spread_diagnosis, baseline, overlap, uncovered};
 use crate::domain::{Diagnosis, Draw, Outcome, Plan, Role, Ticket, Trace, amount};
 
+fn number_mask(numbers: &[u8]) -> u32 {
+    numbers
+        .iter()
+        .fold(0, |mask, &number| mask | (1 << (number - 1)))
+}
+
 pub fn generate(request: &Request<'_>) -> Plan {
     let numbers: Vec<_> = (1..=30).collect();
     if request.role == Role::Baseline {
@@ -13,12 +19,14 @@ pub fn generate(request: &Request<'_>) -> Plan {
     let mut occurrences = [0_usize; 31];
     let mut tickets: Vec<Ticket> = Vec::new();
     let mut explanations = Vec::new();
+    let mut segment_samples = Vec::new();
     for index in 0..request.count {
         let mut counts = [2_usize; 3];
         counts[index % 3] = if challenger { 4 } else { 3 };
         if challenger {
             counts[(index + 2) % 3] = 1;
         }
+        let mut sampled = Vec::new();
         let candidate = (0..240)
             .map(|_| {
                 segments
@@ -28,6 +36,7 @@ pub fn generate(request: &Request<'_>) -> Plan {
                     .collect::<Vec<_>>()
             })
             .filter(|values| !tickets.iter().any(|t| t.main == *values))
+            .inspect(|values| sampled.push(number_mask(values)))
             .min_by_key(|numbers| {
                 let repeated = numbers
                     .iter()
@@ -41,17 +50,27 @@ pub fn generate(request: &Request<'_>) -> Plan {
                 (repeated, max_overlap)
             })
             .unwrap();
+        segment_samples.push(sampled);
 
         let new = candidate
             .iter()
             .filter(|&&n| occurrences[n as usize] == 0)
             .count();
+        let repeated = candidate
+            .iter()
+            .map(|&number| occurrences[number as usize])
+            .sum::<usize>();
+        let max_overlap = tickets
+            .iter()
+            .map(|ticket| overlap(&ticket.main, &candidate))
+            .max()
+            .unwrap_or(0);
         for &number in &candidate {
             occurrences[number as usize] += 1;
         }
         tickets.push(Ticket::new(candidate, vec![]));
         explanations.push(format!(
-            "三个号码段分别取 {}、{}、{} 个，本注新覆盖 {new} 个号码。",
+            "三个号码段分别取 {}、{}、{} 个，此前入选次数之和为 {repeated}，与任一已选注最多重叠 {max_overlap} 个，新覆盖 {new} 个号码。",
             counts[0], counts[1], counts[2]
         ));
     }
@@ -76,7 +95,10 @@ pub fn generate(request: &Request<'_>) -> Plan {
             format!("优先选择在本组中使用较少的号码，实际覆盖 {coverage} 个号码。"),
         ],
         explanations,
-        Trace::default(),
+        Trace {
+            segment_samples,
+            ..Trace::default()
+        },
     )
 }
 
@@ -105,6 +127,51 @@ pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {
     let mut results = uncovered(plan, draw, "基本号码未覆盖", |number| {
         format!("基本号码 {number:02} 在封存票组中出现 0 次。")
     });
+    if plan.role != Role::Baseline {
+        let quotas = |numbers: &[u8]| {
+            let mut values = [0_usize; 3];
+            for &number in numbers {
+                values[usize::from((number - 1) / 10)] += 1;
+            }
+            values
+        };
+        let actual = quotas(&draw.main);
+        if !plan
+            .tickets
+            .iter()
+            .any(|ticket| quotas(&ticket.main) == actual)
+        {
+            results.push(Diagnosis::new(None, "分段配额不覆盖", format!(
+                "7 个基本开奖号码在 01–10、11–20、21–30 三段分别落入 {}、{}、{} 个，票组没有采用这个分布的注。",
+                actual[0], actual[1], actual[2]
+            )));
+        } else if !plan.trace.segment_samples.is_empty()
+            && !plan.tickets.iter().any(|ticket| ticket.main == draw.main)
+        {
+            let target = number_mask(&draw.main);
+            let reached = plan
+                .trace
+                .segment_samples
+                .iter()
+                .filter(|round| round.contains(&target))
+                .count();
+            let (stage, detail) = if reached == 0 {
+                (
+                    "配额内未抽到全中组合",
+                    "实际的七个基本号符合票组用过的分段配额，但各轮抽样都没有抽到这组号码。"
+                        .to_owned(),
+                )
+            } else {
+                (
+                    "全中候选未组票",
+                    format!(
+                        "有 {reached} 轮抽到全部七个基本号，最终按此前入选次数之和、最大重叠和抽样先后选了其他候选。"
+                    ),
+                )
+            };
+            results.push(Diagnosis::new(None, stage, detail));
+        }
+    }
     if let Some(special) = draw.special
         && !plan
             .tickets

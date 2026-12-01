@@ -58,7 +58,13 @@ export type Plan = {
   cost: number
   reasons: string[]
   ticketReasons: string[]
-  trace: { mainRanks?: Candidate[]; mainCutoff?: number; candidateCount?: number }
+  trace: {
+    mainRanks?: Candidate[]; mainCutoff?: number; rankedCodes?: string[]; candidateCount?: number
+    selectionOrder?: string[]; sampleSize?: number; referenceSum?: number
+    digitScores?: { digitFrequency: number; sumBonus: number }[]
+    positionScores?: { digit: number; score: number }[][]
+    poolEvidence?: { label: string; picks: { number: number; banker: boolean; source: string }[] }[]
+  }
 }
 export type Preview = { issue: Issue; inputIssue: string; plan: Plan; frozen: boolean }
 export type ArchiveRow = {
@@ -71,6 +77,8 @@ export type ArchiveRow = {
   excluded: boolean
 }
 export type Outcome = { main: number; extra: number; grade: string | null; prize: number | null }
+export type Diagnosis = { number: number | null; stage: string; detail: string }
+export type PrizeGuide = { summary: string; note: string | null; source: string; tiers: { label: string; condition: string }[] }
 export type PlanResult = {
   play: string
   form: Form
@@ -84,7 +92,7 @@ export type PlanResult = {
   coveredMain: number
   coveredExtra: number
   outcomes: Outcome[]
-  diagnoses: { number: number | null; stage: string; detail: string }[]
+  diagnoses: Diagnosis[]
 }
 export type ArchiveDetail = {
   archive: {
@@ -101,7 +109,10 @@ export type ArchiveDetail = {
   }
   draw: Draw | null
   results: PlanResult[]
+  explanations?: { play: string; form: Form; role: Role; selectionOrder: string[]; diagnoses: Diagnosis[] | null }[]
+  guides?: Record<string, PrizeGuide>
 }
+export type ReplayDetail = { inputIssue: string; draw: Draw; plan: Plan; result: PlanResult; guide: PrizeGuide }
 export type ComparisonValue = {
   role: Role
   version: string

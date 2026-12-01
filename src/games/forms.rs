@@ -1,9 +1,9 @@
 use super::{Request, add_spread_diagnosis, generate, position_diagnoses};
 use crate::domain::{
-    Diagnosis, Draw, Form, Game, NumberZone, Plan, Role, StructureKind, Ticket, TicketStructure,
-    Trace,
+    Diagnosis, Draw, Form, Game, NumberZone, Plan, PoolEvidence, PoolPick, Role, StructureKind,
+    Ticket, TicketStructure, Trace,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub mod manual;
 pub mod sizing;
@@ -270,40 +270,75 @@ fn generate_structured(
         ..*request
     })?;
     let mut rng = request.rng(form.code());
+    let mut pool_evidence = Vec::new();
     let zones = specs
         .into_iter()
         .map(|spec| {
             let mut values = Vec::new();
-            let mut seen = BTreeSet::new();
-            let mut push = |number| {
-                if (spec.min..=spec.max).contains(&number) && seen.insert(number) {
+            let mut sources = BTreeMap::new();
+            let mut add = |number, source: &str| {
+                if (spec.min..=spec.max).contains(&number) && !sources.contains_key(&number) {
                     values.push(number);
+                    sources.insert(number, source.to_owned());
                 }
             };
 
             if request.role != Role::Baseline {
                 if matches!(spec.field, Field::Main) {
                     for row in &plan.trace.main_ranks {
-                        push(row.number);
+                        add(
+                            row.number,
+                            &format!(
+                                "红球频次榜第 {} 名，样本出现 {} 次",
+                                row.rank, row.occurrences
+                            ),
+                        );
                     }
                 }
-                for ticket in &plan.tickets {
+                for (i, ticket) in plan.tickets.iter().enumerate() {
+                    let source = format!("首次出现在策略参考第 {} 注", i + 1);
                     match spec.field {
-                        Field::Main => ticket.main.iter().copied().for_each(&mut push),
-                        Field::Extra => ticket.extra.iter().copied().for_each(&mut push),
-                        Field::Position(i) => push(ticket.main[i]),
+                        Field::Main => ticket.main.iter().copied().for_each(|n| add(n, &source)),
+                        Field::Extra => ticket.extra.iter().copied().for_each(|n| add(n, &source)),
+                        Field::Position(i) => add(ticket.main[i], &source),
                     }
                 }
             }
+            let reference = values.clone();
             let mut rest: Vec<_> = (spec.min..=spec.max).map(|n| (rng.next(), n)).collect();
             rest.sort_unstable();
-            rest.into_iter().for_each(|(_, n)| push(n));
+            let source = if request.role == Role::Baseline {
+                "由期次种子抽取"
+            } else {
+                "参考号码不足，由期次种子补位"
+            };
+            for (_, number) in rest {
+                if let std::collections::btree_map::Entry::Vacant(entry) = sources.entry(number) {
+                    values.push(number);
+                    entry.insert(source.to_owned());
+                }
+            }
             let duplicate = usize::from(kind == StructureKind::Group3 && spec.fixed == 2);
             values.truncate(spec.total - duplicate);
             let mut pool = values.split_off(spec.fixed - duplicate);
             if duplicate == 1 {
                 values.push(values[0]);
             }
+            let picks = values
+                .iter()
+                .map(|&number| (number, true))
+                .chain(pool.iter().map(|&number| (number, false)))
+                .map(|(number, banker)| PoolPick {
+                    number,
+                    banker,
+                    source: sources[&number].clone(),
+                })
+                .collect();
+            pool_evidence.push(PoolEvidence {
+                label: spec.label.into(),
+                picks,
+                reference,
+            });
             values.sort_unstable();
             pool.sort_unstable();
             NumberZone {
@@ -369,8 +404,30 @@ fn generate_structured(
     plan.cost = count as u64 * each;
     plan.reasons = reasons;
     plan.ticket_reasons = vec![ticket_reason.into(); count];
-    plan.trace = Trace::default();
+    plan.trace = Trace {
+        selection_order: selection_order(request.role, Some(ticket_reason)),
+        sample_size: plan.trace.sample_size,
+        pool_evidence,
+        ..Trace::default()
+    };
     Ok(plan)
+}
+
+pub(super) fn selection_order(role: Role, ticket_reason: Option<&str>) -> Vec<String> {
+    let mut order = if role == Role::Baseline {
+        vec!["按各号码区或位置的合法号码范围，用期次种子打乱顺序。".into()]
+    } else {
+        vec![
+            "先按本彩种策略生成 12 注参考票。双色球红球先读完整频次榜。其他区或位置按参考票的入选次序，读取其中首次出现的号码。".into(),
+            "同区去重，参考号码不足时按期次种子补位。".into(),
+        ]
+    };
+    order.push(
+        "各号码区取到所需个数。胆拖把前几个划为胆码，其余作为拖码。复式保留对应区或位置的号码。"
+            .into(),
+    );
+    order.extend(ticket_reason.map(str::to_owned));
+    order
 }
 
 fn expand(game: Game, structure: &TicketStructure) -> Vec<Ticket> {
@@ -491,7 +548,10 @@ pub fn diagnose(plan: &Plan, draw: &Draw, structure: &TicketStructure) -> Vec<Di
             missed.push(Diagnosis::new(
                 Some(*last),
                 "末位未入选",
-                format!("末位号码 {last} 没有进入冻结的末位号码池。"),
+                format!(
+                    "末位号码 {last} 没有进入末位号码池。{}",
+                    pool_note(plan, draw.main.len(), *last)
+                ),
             ));
         }
         return missed;
@@ -511,31 +571,41 @@ pub fn diagnose(plan: &Plan, draw: &Draw, structure: &TicketStructure) -> Vec<Di
             return vec![Diagnosis::new(
                 None,
                 "玩法形态不适用",
-                "开奖结果的数字形态与所选的组选玩法不符。",
+                format!("本期含 {distinct} 种不同数字，该组选要求 {required} 种。"),
             )];
         }
     }
 
     let mut missed = Vec::new();
-    for (zone, results) in structure.zones.iter().zip([&draw.main, &draw.extra]) {
+    for (index, (zone, results)) in structure
+        .zones
+        .iter()
+        .zip([&draw.main, &draw.extra])
+        .enumerate()
+    {
         for &number in results.iter().collect::<BTreeSet<_>>() {
             if !included(zone, &number) {
                 missed.push(Diagnosis::new(
                     Some(number),
                     "号码未进入票型",
-                    format!("开奖{} {number} 没有进入冻结的号码池。", zone.label),
+                    format!(
+                        "开奖{} {number} 没有进入号码池。{}",
+                        zone.label,
+                        pool_note(plan, index, number)
+                    ),
                 ));
             }
         }
-        for &banker in &zone.fixed {
-            if !results.contains(&banker)
-                && !(draw.game == Game::Qlc && draw.special == Some(banker))
-            {
+        for &banker in zone.fixed.iter().collect::<BTreeSet<_>>() {
+            let required = zone.fixed.iter().filter(|&&n| n == banker).count();
+            let hit = results.iter().filter(|&&n| n == banker).count()
+                + usize::from(draw.game == Game::Qlc && draw.special == Some(banker));
+            if hit < required {
                 missed.push(Diagnosis::new(
                     Some(banker),
                     "胆码未命中",
                     format!(
-                        "{}胆码 {banker} 是每注的固定号码，本期开奖未出现。",
+                        "{}胆码 {banker} 每注要求出现 {required} 次，本期对应开奖只出现 {hit} 次。",
                         zone.label
                     ),
                 ));
@@ -549,13 +619,36 @@ pub fn diagnose(plan: &Plan, draw: &Draw, structure: &TicketStructure) -> Vec<Di
         missed.push(Diagnosis::new(
             Some(special),
             "特别号码未覆盖",
-            format!("特别号码 {special:02} 未进入票型。"),
+            format!(
+                "特别号码 {special:02} 未进入票型。{}",
+                pool_note(plan, 0, special)
+            ),
         ));
     }
     if matches!(structure.kind, StructureKind::Sets) {
         add_spread_diagnosis(&mut missed, plan, draw);
     }
     missed
+}
+
+pub(super) fn pool_note(plan: &Plan, index: usize, number: u8) -> String {
+    let Some(evidence) = plan.trace.pool_evidence.get(index) else {
+        return String::new();
+    };
+    if plan.role == Role::Baseline {
+        return format!(
+            "本区按期次种子抽取 {} 个号码，这个号码没有抽到。",
+            evidence.picks.len()
+        );
+    }
+    match evidence.reference.iter().position(|&n| n == number) {
+        Some(index) => format!(
+            "该号码在本区参考顺序排第 {}，实际只取 {} 个。",
+            index + 1,
+            evidence.picks.len()
+        ),
+        None => "该号码没有进入本区的参考顺序，补位也未取到。".into(),
+    }
 }
 
 #[cfg(test)]

@@ -1,9 +1,10 @@
-import { useState } from 'react'
-import { Archive, BarChart3, Download, FlaskConical, Info, LockKeyhole, ScanSearch } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Archive, BarChart3, Download, FlaskConical, Info, LockKeyhole } from 'lucide-react'
 import { PageIntro, TicketRows, type Navigate } from './pages'
 import type { PlanPurchase } from './ledger-entry'
+import { DiagnosisPanel, PlanEvidence } from './plan-evidence'
 import { Balls, dateLabel, Empty, formOptions, FormSelect, fullTime, games, money, PanelHeading, PlaySelect, roleLabels, roles, singleForm, Status, StructureSummary, useRemote } from './shared'
-import type { ArchiveDetail, ArchiveRow, Comparison, Form, Game, GameOverview, Role } from './types'
+import type { ArchiveDetail, ArchiveRow, Comparison, Form, Game, GameOverview, ReplayDetail, Role } from './types'
 
 type Props = { game: Game; overview?: GameOverview; version: string; navigate: Navigate }
 
@@ -24,10 +25,12 @@ export function ArchivesPage({ game, overview, version, issue, navigate, notice,
   const form = forms.some(item => item.id === preferredForm) ? preferredForm : 'single'
   const plan = capture?.plans.find(item => item.play === play && (item.form || 'single') === form && item.role === role)
   const result = detail?.results.find(item => item.play === play && (item.form || 'single') === form && item.role === role)
+  const explanation = detail?.explanations?.find(item => item.play === play && item.form === form && item.role === role)
 
   function download() {
     if (!detail) return
-    const file = new Blob([JSON.stringify(detail, null, 2)], { type: 'application/json' })
+    const { archive, draw, results } = detail
+    const file = new Blob([JSON.stringify({ archive, draw, results }, null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(file)
     const link = document.createElement('a')
     link.href = url
@@ -70,12 +73,11 @@ export function ArchivesPage({ game, overview, version, issue, navigate, notice,
           </div>
           <div className="hint hash"><LockKeyhole size={14} />档案摘要 <code>{detail.archive.digest}</code></div>
         </section>
-        <section className="panel diagnose">
-          <PanelHeading title="命中与漏选" meta={result ? '按冻结时的候选和实际票组解释' : '同步本期开奖后生成'} action={<span className="feature-icon"><ScanSearch size={19} /></span>} />
-          {result ? <><div className="stats-strip"><div><span>见奖</span><strong>{result.wins} 注</strong></div><div><span>最佳单注主区</span><strong>{result.bestMain} 个</strong></div><div><span>模拟净额</span><strong>{result.prize == null ? '待公布' : money(result.prize - result.cost)}</strong></div></div>
-            {result.diagnoses.length ? <ul className="diagnosis-list">{result.diagnoses.map((value, index) => <li key={index}><strong>{value.stage}</strong><span>{value.detail}</span></li>)}</ul>
-            : <div className="hint">该方案覆盖了本期对应的目标号码。</div>}</> : <Empty title={detail.draw ? "档案已排除" : "等待开奖"}>{detail.draw && "官方开奖日期对应的截止时间早于档案冻结时间。"}</Empty>}
-        </section>
+        {result ? <DiagnosisPanel game={game} result={result} diagnoses={explanation?.diagnoses} guide={detail.guides?.[play]} />
+          : <section className="panel"><Empty title={detail.draw ? '档案已排除' : '等待开奖'}>
+            {detail.draw && '官方开奖日期对应的截止时间早于档案冻结时间。'}
+          </Empty></section>}
+        <PlanEvidence game={game} plan={plan} inputIssue={capture.inputIssue} fallbackOrder={explanation?.selectionOrder} />
       </div> : <section className="panel"><Empty title="暂无期次档案" loading={record.loading} error={record.error} /></section>}
     </div> : <section className="panel">
       <Empty title="还没有冻结档案" loading={rows.loading} error={rows.error}>
@@ -91,6 +93,7 @@ export function ReviewPage({ game, overview, version, navigate }: Props) {
   const [historical, setHistorical] = useState(false)
   const [limit, setLimit] = useState(20)
   const [preferredForm, setForm] = useState<Form>('single')
+  const [replayIssue, setReplayIssue] = useState<string>()
   const forms = formOptions(overview, play)
   const form = forms.some(item => item.id === preferredForm) ? preferredForm : 'single'
   const comparison = useRemote<Comparison>('/api/compare?game=' + game + '&play=' + play + '&form=' + form + '&historical=' + historical + '&limit=' + limit, version)
@@ -123,14 +126,19 @@ export function ReviewPage({ game, overview, version, navigate }: Props) {
       </section>
       <section className="panel data-panel">
         <PanelHeading title="逐期对照" action={<span className="feature-icon neutral"><BarChart3 size={18} /></span>} />
-        <div className="table-wrap"><table className="comparison-table"><thead><tr><th>期号 / 日期</th>{roles.map(role => <th key={role}>{roleLabels[role]}净额</th>)}{!historical && <th>档案</th>}</tr></thead><tbody>{
+        <div className="table-wrap"><table className="comparison-table"><thead><tr><th>期号 / 日期</th>{roles.map(role => <th key={role}>{roleLabels[role]}净额</th>)}<th>{historical ? '明细' : '档案'}</th></tr></thead><tbody>{
           [...result.rows].reverse().map(row => <tr key={row.issue}>
             <td><strong>{row.issue}</strong><small>{row.date}</small></td>
             {roles.map(role => { const item = row.results.find(value => value.role === role); return <td key={role}>{item?.prize == null ? '待公布' : money(item.prize - item.cost)}<small>{item?.wins || 0} 注见奖</small></td> })}
-            {!historical && <td><button type="button" className="text-button" onClick={() => navigate('archives', game, row.issue)}>查看 </button></td>}
+            <td>{historical ? <button type="button" className="text-button" aria-expanded={replayIssue === row.issue}
+              aria-label={'查看第 ' + row.issue + ' 期回放明细'} onClick={() => setReplayIssue(row.issue)}>查看明细</button> :
+              <button type="button" className="text-button" onClick={() => navigate('archives', game, row.issue)}>查看档案</button>}</td>
           </tr>)
         }</tbody></table></div>
       </section>
+      {historical && replayIssue && result.rows.some(row => row.issue === replayIssue) &&
+        <ReplayInspection key={game + '/' + replayIssue} game={game} issue={replayIssue} play={play} form={form} limit={limit} version={version}
+          close={() => setReplayIssue(undefined)} />}
     </> : <section className="panel">
       <Empty title={historical ? '没有足够的历史开奖样本' : '暂无已开奖的留档方案'} loading={comparison.loading} error={comparison.error}>
         {historical ? '至少需要 11 期官方数据，前 10 期用于预热。' : '开奖后会在这里对照每期冻结的三套策略。'}
@@ -138,4 +146,39 @@ export function ReviewPage({ game, overview, version, navigate }: Props) {
       {!historical && !comparison.loading && <div className="panel-tail centered"><button type="button" className="secondary" onClick={() => setHistorical(true)}>查看历史回放</button></div>}
     </section>}
   </>
+}
+
+function ReplayInspection({ game, issue, play, form, limit, version, close }: {
+  game: Game; issue: string; play: string; form: Form; limit: number; version: string; close: () => void
+}) {
+  const [role, setRole] = useState<Role>('primary')
+  const anchor = useRef<HTMLElement>(null)
+  const request = '/api/replay/' + game + '/' + issue + '?' + new URLSearchParams({ play, form, role, limit: String(limit) })
+  const replay = useRemote<ReplayDetail>(request, version, true)
+  const row = replay.data
+  useEffect(() => {
+    anchor.current?.focus({ preventScroll: true })
+    anchor.current?.scrollIntoView({ block: 'start' })
+  }, [])
+  return <section ref={anchor} className="replay-inspection" aria-label={'第 ' + issue + ' 期回放明细'} tabIndex={-1}>
+    <div className="panel">
+      <PanelHeading title={'第 ' + issue + ' 期回放明细'} meta={row ? '开奖样本截止第 ' + row.inputIssue + ' 期' : undefined}
+        action={<button type="button" className="secondary" onClick={close}>关闭明细</button>} />
+      <div className="archive-setting">
+        <label><span>回放策略</span><select aria-label="回放策略" value={role} onChange={event => setRole(event.target.value as Role)}>
+          {roles.map(value => <option key={value} value={value}>{roleLabels[value]}</option>)}
+        </select></label>
+      </div>
+      {row && <div className="archive-draw"><div><small>实际开奖号码</small><Balls game={game} ticket={row.draw} /></div></div>}
+    </div>
+    {row ? <>
+      <DiagnosisPanel game={game} result={row.result} guide={row.guide} />
+      <section className="panel full-plan replay-tickets">
+        <PanelHeading title="逐注核对" meta={row.plan.name} />
+        {row.plan.structure && <StructureSummary game={game} structure={row.plan.structure} />}
+        <TicketRows game={game} plan={row.plan} result={row.result} winning={row.draw} />
+      </section>
+      <PlanEvidence game={game} plan={row.plan} inputIssue={row.inputIssue} />
+    </> : <section className="panel"><Empty title="暂无回放明细" loading={replay.loading} error={replay.error} /></section>}
+  </section>
 }

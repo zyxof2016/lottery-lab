@@ -20,7 +20,7 @@ pub fn generate(request: &Request<'_>) -> Plan {
     let mut reasons = Vec::new();
 
     for _ in 0..request.count {
-        let (numbers, _, new, repeats) = candidates
+        let (numbers, _, new, repeats, pair_repeats) = candidates
             .iter()
             .filter(|row| !tickets.iter().any(|ticket| &ticket.main == *row))
             .map(|numbers| {
@@ -39,9 +39,9 @@ pub fn generate(request: &Request<'_>) -> Plan {
                 } else {
                     (new, count - repeats, 45 - pair_repeats)
                 };
-                (numbers, score, new, repeats)
+                (numbers, score, new, repeats, pair_repeats)
             })
-            .max_by_key(|(_, score, _, _)| *score)
+            .max_by_key(|(_, score, _, _, _)| *score)
             .unwrap();
         for &n in numbers {
             uses[n as usize] += 1;
@@ -49,7 +49,7 @@ pub fn generate(request: &Request<'_>) -> Plan {
         used_pairs.extend(combinations(numbers, 2));
         tickets.push(Ticket::new(numbers.clone(), vec![]));
         reasons.push(format!(
-            "新增覆盖 {new} 个号码，与任一已选注最多重叠 {repeats} 个。"
+            "本注新增覆盖 {new} 个号码，与任一已选注最多重叠 {repeats} 个，其中有 {pair_repeats} 对号码已在此前票组一起出现。"
         ));
     }
 
@@ -79,6 +79,10 @@ pub fn generate(request: &Request<'_>) -> Plan {
         reasons,
         Trace {
             candidate_count: Some(candidates.len()),
+            sampled: candidates
+                .into_iter()
+                .map(|numbers| Ticket::new(numbers, vec![]))
+                .collect(),
             ..Trace::default()
         },
     )
@@ -105,8 +109,9 @@ pub fn wins(pick: usize, hits: usize) -> bool {
 pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {
     let mut diagnoses = uncovered(plan, draw, "票组未覆盖", |number| {
         format!(
-            "号码 {number:02} 在本期封存的 {} 注中出现 0 次。",
-            plan.tickets.len()
+            "开奖号码 {number:02} 在 {} 注中出现 0 次。{}",
+            plan.tickets.len(),
+            super::evidence::sample_note(plan, number, false)
         )
     });
     add_spread_diagnosis(&mut diagnoses, plan, draw);

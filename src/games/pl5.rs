@@ -1,5 +1,5 @@
 use super::{Request, baseline, digit_hits, position_diagnoses};
-use crate::domain::{Diagnosis, Draw, Outcome, Plan, Role, Ticket, Trace, amount};
+use crate::domain::{Diagnosis, Draw, Outcome, Plan, PositionScore, Role, Ticket, Trace, amount};
 
 pub fn generate(request: &Request<'_>) -> Plan {
     if request.role == Role::Baseline {
@@ -11,7 +11,7 @@ pub fn generate(request: &Request<'_>) -> Plan {
     let mut rng = request.rng("ranked-positions");
     let recent: Vec<_> = request.history.iter().rev().take(25).collect();
     let challenger = request.role == Role::Challenger;
-    let orders: Vec<Vec<u8>> = (0..5)
+    let orders: Vec<Vec<PositionScore>> = (0..5)
         .map(|position| {
             let mut digits: Vec<_> = (0..10)
                 .map(|digit| {
@@ -27,7 +27,10 @@ pub fn generate(request: &Request<'_>) -> Plan {
                 })
                 .collect();
             digits.sort_by_key(|&(_, score, tie)| (std::cmp::Reverse(score), tie));
-            digits.into_iter().map(|(digit, _, _)| digit).collect()
+            digits
+                .into_iter()
+                .map(|(digit, score, _)| PositionScore { digit, score })
+                .collect()
         })
         .collect();
 
@@ -36,17 +39,15 @@ pub fn generate(request: &Request<'_>) -> Plan {
     let mut tickets = Vec::new();
     let mut reasons = Vec::new();
     for index in 0..request.count {
-        let main: Vec<_> = orders
+        let ranks: Vec<_> = steps
             .iter()
             .enumerate()
-            .map(|(position, ranks)| {
-                let rotation = if position == 0 {
-                    0
-                } else {
-                    index / 10 * position
-                };
-                ranks[(index * steps[position] + rotation) % 10]
-            })
+            .map(|(position, step)| (index * step + index / 10 * position) % 10)
+            .collect();
+        let main: Vec<_> = ranks
+            .iter()
+            .enumerate()
+            .map(|(position, &rank)| orders[position][rank].digit)
             .collect();
         let newly_covered = main
             .iter()
@@ -56,8 +57,28 @@ pub fn generate(request: &Request<'_>) -> Plan {
         for (i, &digit) in main.iter().enumerate() {
             seen[i][digit as usize] = true;
         }
+        let metric = if challenger {
+            "遗漏计分"
+        } else {
+            "出现次数"
+        };
+        let detail = ["万位", "千位", "百位", "十位", "个位"]
+            .iter()
+            .enumerate()
+            .map(|(position, label)| {
+                let rank = ranks[position];
+                let row = &orders[position][rank];
+                format!(
+                    "{label} {}（第 {} 名，{metric} {}）",
+                    row.digit,
+                    rank + 1,
+                    row.score
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("、");
         reasons.push(format!(
-            "本注在 {newly_covered} 个位置使用了该位置此前未进入票组的数字。"
+            "轮换取到 {detail}。其中有 {newly_covered} 位首次覆盖该位的数字。"
         ));
         tickets.push(Ticket::new(main, vec![]));
     }
@@ -86,7 +107,11 @@ pub fn generate(request: &Request<'_>) -> Plan {
             ),
         ],
         reasons,
-        Trace::default(),
+        Trace {
+            sample_size: Some(window),
+            position_scores: orders,
+            ..Trace::default()
+        },
     )
 }
 

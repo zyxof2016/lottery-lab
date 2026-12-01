@@ -22,7 +22,7 @@ pub fn generate(request: &Request<'_>) -> Plan {
     let mut pairings_seen = HashSet::new();
 
     while tickets.len() < request.count {
-        let (candidate, _, new_pairs, new_pairings) = candidates
+        let (candidate, _, new_pairs, new_pairings, worst_overlap) = candidates
             .iter()
             .filter(|ticket| !tickets.contains(ticket))
             .map(|ticket| {
@@ -48,9 +48,9 @@ pub fn generate(request: &Request<'_>) -> Plan {
                 } else {
                     (7 - worst_overlap, new_pairs, new_pairings)
                 };
-                (ticket, score, new_pairs, new_pairings)
+                (ticket, score, new_pairs, new_pairings, worst_overlap)
             })
-            .max_by_key(|(_, score, _, _)| *score)
+            .max_by_key(|(_, score, _, _, _)| *score)
             .unwrap();
         combinations_seen.extend(combinations(&candidate.main, 2));
         pairings_seen.extend(
@@ -61,7 +61,7 @@ pub fn generate(request: &Request<'_>) -> Plan {
         );
         tickets.push(candidate.clone());
         reasons.push(format!(
-            "本注新增 {new_pairs} 对前区号码、{new_pairings} 对前后区搭配。"
+            "入选前与任一已选注最多重叠 {worst_overlap} 个号码，新增 {new_pairs} 对前区号码和 {new_pairings} 对前后区搭配。"
         ));
     }
 
@@ -85,6 +85,7 @@ pub fn generate(request: &Request<'_>) -> Plan {
         reasons,
         Trace {
             candidate_count: Some(size),
+            sampled: candidates.into_iter().collect(),
             ..Trace::default()
         },
     )
@@ -130,7 +131,10 @@ pub fn settle(ticket: &Ticket, play: &str, draw: &Draw) -> Outcome {
 
 pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {
     let mut diagnoses = uncovered(plan, draw, "前区未覆盖", |number| {
-        format!("前区 {number:02} 在封存票组中出现 0 次。")
+        format!(
+            "前区 {number:02} 在票组中出现 0 次。{}",
+            super::evidence::sample_note(plan, number, false)
+        )
     });
     for &number in &draw.extra {
         if !plan
@@ -141,7 +145,10 @@ pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {
             diagnoses.push(Diagnosis::new(
                 Some(number),
                 "后区未覆盖",
-                format!("后区 {number:02} 在封存票组中出现 0 次。"),
+                format!(
+                    "后区 {number:02} 在票组中出现 0 次。{}",
+                    super::evidence::sample_note(plan, number, true)
+                ),
             ));
         }
     }

@@ -48,12 +48,21 @@ pub fn generate(request: &Request<'_>) -> Plan {
             })
             .unwrap();
         let first_time = reds.iter().filter(|&&n| uses[n as usize] == 0).count();
+        let repeat_cost = reds.iter().map(|&n| uses[n as usize].pow(2)).sum::<usize>();
+        let ranks = reds
+            .iter()
+            .map(|number| {
+                let index = rank.iter().position(|row| row.0 == *number).unwrap();
+                format!("{number:02}（第 {} 名，{} 次）", index + 1, rank[index].1)
+            })
+            .collect::<Vec<_>>()
+            .join("、");
         for &number in &reds {
             uses[number as usize] += 1;
         }
         tickets.push(Ticket::new(reds, vec![blue]));
         explanations.push(format!(
-            "本注覆盖 {first_time} 个此前未排入票组的红球，蓝球 {blue:02} 在本组首次使用。"
+            "本注新增 {first_time} 个红球，红球此前入选次数的平方和为 {repeat_cost}。红球候选：{ranks}。蓝球 {blue:02} 是抽出后按号升序分配的第 {} 个。", tickets.len()
         ));
     }
 
@@ -77,7 +86,7 @@ pub fn generate(request: &Request<'_>) -> Plan {
             format!("组票优先使用出现较少的候选红球，实际覆盖 {covered} 个；蓝球在各注间分散。"),
         ],
         explanations,
-        Trace { main_ranks: rows, main_cutoff: Some(cutoff), ..Trace::default() },
+        Trace { main_ranks: rows, main_cutoff: Some(cutoff), sample_size: Some(window), candidate_count: Some(33), ..Trace::default() },
     )
 }
 
@@ -123,15 +132,15 @@ pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {
                 (Some(row), Some(cutoff)) if row.rank > cutoff => (
                     "排名未入选",
                     format!(
-                        "红球 {number:02} 当时排第 {}，本方案取前 {cutoff}。",
-                        row.rank
+                        "红球 {number:02} 在排序样本出现 {} 次，排第 {}。本方案红球池只取前 {cutoff} 名。",
+                        row.occurrences, row.rank
                     ),
                 ),
                 (Some(row), _) => (
                     "入池未组票",
                     format!(
-                        "红球 {number:02} 排第 {}，已进入候选池，最终出现 0 次。",
-                        row.rank
+                        "红球 {number:02} 出现 {} 次，排第 {} 并已入池。组票按入选次数平方和逐注比较，最终票组包含它的有 0 注。",
+                        row.occurrences, row.rank
                     ),
                 ),
                 (None, _) => (

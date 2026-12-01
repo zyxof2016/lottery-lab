@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import {
-  BarChart3, Calculator, ChevronDown, Clipboard, ExternalLink, FileText,
+  BarChart3, Calculator, ChevronDown, Clipboard, ExternalLink,
   Info, LockKeyhole, Radar, Search, Sparkles, WalletCards,
 } from 'lucide-react'
 import type { PlanPurchase } from './ledger-entry'
 import { PlanSizing } from './plan-sizing'
+import { ExpandedSelection, PlanEvidence, TicketCheck } from './plan-evidence'
 import {
   Balls, dateLabel, Empty, formatDate, frequencies, fullTime, formOptions, FormSelect, GameMark, games, GameTabs,
   money, pad, PanelHeading, PlaySelect, roleLabels, roles, Status, StructureSummary, timeLabel, uniqueCount, useRemote,
@@ -94,8 +95,6 @@ export function PageIntro({ title, description, game, navigate, page }: { title:
 
 export function TicketRows({ game, plan, result, limit, winning }: { game: Game; plan: Plan; result?: PlanResult; limit?: number; winning?: Draw | null }) {
   const grouped = plan.play === 'group3' || plan.play === 'group6'
-  const mainLabel = game === 'qlc' ? '基本号码' : game === 'qxc' ? '前六位' : grouped ? '号码' : games[game].positions.length ? '位置' : '主区'
-  const extraLabel = game === 'qlc' ? '特别号码' : games[game].zones.find(([id]) => id === 'extra')?.[1]
   return <div className="ticket-rows">
     {plan.tickets.slice(0, limit).map((ticket, index) => {
       const outcome = result?.outcomes[index]
@@ -105,7 +104,11 @@ export function TicketRows({ game, plan, result, limit, winning }: { game: Game;
           {outcome && <span className={'ticket-outcome' + (outcome.grade ? ' won' : '')}>{outcome.grade || '未中奖'}{outcome.grade && ' · ' + money(outcome.prize)}</span>}
           <ChevronDown size={16} className="ticket-chevron" />
         </summary>
-        <div className="ticket-reason">{plan.ticketReasons[index] || plan.reasons[0]}{outcome && <span>核对结果：{mainLabel} {outcome.main} 个{extraLabel ? '，' + extraLabel + ' ' + outcome.extra + ' 个' : ''}。</span>}</div>
+        <div className="ticket-reason">
+          <p><strong>本注入选依据</strong>{plan.ticketReasons[index] || plan.reasons[0]}</p>
+          {plan.structure && <ExpandedSelection game={game} structure={plan.structure} ticket={ticket} />}
+          {outcome && winning && <TicketCheck game={game} ticket={ticket} draw={winning} outcome={outcome} grouped={grouped} />}
+        </div>
       </details>
     })}
   </div>
@@ -184,17 +187,7 @@ export function PlanPage({ game, overview, version, navigate, notice, onPurchase
         </div>
       </section>
       <div className="detail-aside">
-        <section className="panel info-panel">
-          <PanelHeading title="推荐依据" action={<span className="feature-icon"><FileText size={18} /></span>} />
-          <ul className="explanation-list">{plan.reasons.map(line => <li key={line}>{line}</li>)}</ul>
-          {plan.trace.mainRanks && <details className="ranking">
-            <summary>查看候选排名 <ChevronDown size={15} /></summary>
-            <div className="table-wrap"><table><thead><tr><th>排名</th><th>红球</th><th>出现次数</th><th>入池</th></tr></thead>
-              <tbody>{plan.trace.mainRanks.map(row => <tr key={row.number}><td>{row.rank}</td><td>{pad(row.number, game)}</td><td>{row.occurrences}</td><td>{row.rank <= (plan.trace.mainCutoff || 0) ? '是' : '—'}</td></tr>)}</tbody>
-            </table></div>
-          </details>}
-          <dl className="key-values"><div><dt>策略版本</dt><dd>{plan.version}</dd></div><div><dt>开奖样本截止</dt><dd>第 {preview.inputIssue} 期</dd></div></dl>
-        </section>
+        <PlanEvidence game={game} plan={plan} inputIssue={preview.inputIssue} />
         <section className="panel info-panel archive-help">
           <PanelHeading title="自动留档" action={<span className="feature-icon neutral"><LockKeyhole size={18} /></span>} />
           <p>{custom ? '自动留档采用默认个数。按这份自定义方案购票后，可通过「记为已购」将票组存入购彩账本。' :
