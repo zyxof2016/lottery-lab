@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, Download, Plus, WalletCards } from 'lucide-react'
 import { EditPurchaseDialog, ManualPurchaseDialog } from './ledger-entry'
 import { checkPurchase, type Ledger, type PurchaseRecord, type Settlement } from './ledger-store'
-import { Empty, Balls, fullTime, games, pad, PanelHeading, StructureSummary } from './shared'
+import { Empty, fullTime, games, PanelHeading } from './shared'
+import { LedgerNumbers } from './ledger-numbers'
 import type { Game, GameOverview } from './types'
 
 const currency = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' })
@@ -141,37 +142,31 @@ function PurchaseRow({ row, result, historical, checked, checkFailed, labels, ed
   row: PurchaseRecord; result: Settlement | null; historical: boolean; checked: boolean; checkFailed: boolean
   labels?: GameOverview['plays']; edit: () => void; remove: () => void
 }) {
+  const [expanded, setExpanded] = useState(false)
   const play = labels?.find(item => item.id === row.play)
   const form = play?.forms.find(item => item.id === row.form)?.label
+  const formLabel = form || (row.form === 'single' ? '单式' : '组合票')
   const source = row.numbers.kind === 'recommendation' ? '推荐 · ' + row.numbers.name : '自选'
   let status = '待开奖'
   if (row.received !== null) status = '已登记到账'
   else if (result) status = result.prize === null ? '奖额待公布' : result.wins > 0 ? '待兑奖' : '未中奖'
   else if (historical) status = checked ? '暂无该期开奖' : checkFailed ? '待重新核对' : '正在核对'
 
-  return <details className="ledger-row">
+  return <details className="ledger-row" onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary>
-      <div><strong>{games[row.game].label} · 第 {row.issue} 期</strong><small>{source}</small></div>
+      <div><strong>{games[row.game].label} · 第 {row.issue} 期</strong><small>{source}
+        {!!result?.wins && <b className="ledger-win-count"> · 中奖 {result.wins.toLocaleString('zh-CN')} 注</b>}</small></div>
       <div><span className={result?.wins || row.received !== null ? 'ledger-status win' : 'ledger-status'}>{status}</span><strong>{money(row.paid)}</strong></div>
       <ChevronDown size={16} className="ticket-chevron" aria-hidden="true" />
     </summary>
     <div className="ledger-row-detail">
       <dl className="ledger-detail-stats">
-        <div><dt>票型</dt><dd>{[labels && labels.length > 1 ? play?.label : undefined, form || (row.form === 'single' ? '单式' : '组合票')].filter(Boolean).join(' · ')}</dd></div>
+        <div><dt>票型</dt><dd>{[labels && labels.length > 1 ? play?.label : undefined, formLabel].filter(Boolean).join(' · ')}</dd></div>
         <div><dt>组合和倍数</dt><dd>{row.count} 组 × {row.multiplier} 倍</dd></div>
         <div><dt>官方税前奖金</dt><dd>{result ? result.prize === null && result.knownPrize ? money(result.knownPrize) + ' + 待公布' : money(result.prize) : '—'}</dd></div>
         <div><dt>实际到账</dt><dd>{row.received === null ? '未登记' : money(row.received)}</dd></div>
       </dl>
-      {row.numbers.kind === 'recommendation' ? <>
-        {row.numbers.structure && <StructureSummary structure={row.numbers.structure} game={row.game} />}
-        {!row.numbers.structure && <ol className="ledger-number-list">{row.numbers.tickets.map((ticket, i) =>
-          <li key={i}><span>第 {i + 1} 组</span><Balls game={row.game} ticket={ticket} size="small" /></li>)}</ol>}
-      </> : <ul className="ledger-number-list">{row.numbers.groups.map((group, index) => {
-        const format = (values: number[]) => values.map(n => pad(n, row.game)).join(' ')
-        return <li key={index}><span>{row.numbers.kind === 'manual' && row.numbers.labels[index]}</span>
-          <strong>{group.fixed.length ? '胆码 ' + format(group.fixed) + ' · 拖码 ' : ''}{format(group.pool)}</strong>
-        </li>
-      })}</ul>}
+      {expanded && <LedgerNumbers key={result?.revision ?? 0} row={row} result={result} formLabel={formLabel} formatMoney={money} />}
       <p className="ledger-context">记账于 {fullTime(row.savedAt)}{row.numbers.kind === 'recommendation' ? ' · ' + row.numbers.version : ''}</p>
       <div className="ledger-row-actions">
         <button type="button" className="secondary" onClick={edit}>{row.received === null && result?.wins ? '记录兑奖到账' : '修改实际流水'}</button>

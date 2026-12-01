@@ -11,12 +11,12 @@ export type TicketStructure = {
   zones: { label: string; fixed: number[]; pool: number[]; take: number }[]
 }
 export type Ticket = { main: number[]; extra: number[] }
-export type Draw = Ticket & {
+export type DrawNumbers = Ticket & { special: number | null }
+export type Draw = DrawNumbers & {
   game: Game
   issue: string
   date: string
   source: string
-  special: number | null
   prizes: Record<string, number>
   pool: number | null
   revision: number

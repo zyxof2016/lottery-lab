@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { AlertCircle, CalendarClock, CheckCircle2, FolderOpen, LoaderCircle } from 'lucide-react'
-import type { Draw, Form, FormOption, Game, GameOverview, Play, Role, Ticket, TicketStructure } from './types'
+import type { Draw, DrawNumbers, Form, FormOption, Game, GameOverview, Play, Role, Ticket, TicketStructure } from './types'
 
 export type TrendZone = 'main' | 'extra' | 'special' | 'p0' | 'p1' | 'p2' | 'p3' | 'p4' | 'p5'
 
@@ -88,7 +88,7 @@ export function GameMark({ game }: { game: Game }) {
 }
 
 export function Balls({ game, ticket, limit, winning, grouped = false, size = 'normal' }: {
-  game: Game; ticket: Ticket & { special?: number | null }; limit?: number; winning?: Draw | null; grouped?: boolean; size?: 'normal' | 'small' | 'large'
+  game: Game; ticket: Ticket & { special?: number | null }; limit?: number; winning?: DrawNumbers | null; grouped?: boolean; size?: 'normal' | 'small' | 'large'
 }) {
   const values = ticket.main.slice(0, limit)
   const extraLabel = games[game].zones.find(([id]) => id === 'extra')?.[1] || '副区'
@@ -106,7 +106,10 @@ export function Balls({ game, ticket, limit, winning, grouped = false, size = 'n
       })}
       {limit != null && ticket.main.length > limit && <span className="more-balls">+{ticket.main.length - limit}</span>}
       {(ticket.extra.length > 0 || ticket.special != null) && <span className="ball-separator" aria-hidden="true" />}
-      {ticket.extra.map((number, index) => <span className={'ball extra' + (winning?.extra.includes(number) ? ' hit' : '')} key={index}>{pad(number, game)}</span>)}
+      {ticket.extra.map((number, index) => {
+        const hit = winning?.extra.includes(number)
+        return <span className={'ball extra' + (hit ? ' hit' : '')} key={index}>{pad(number, game)}{hit && <span className="sr-only"> 命中</span>}</span>
+      })}
       {ticket.special != null && <span className="ball special" title="特别号码">{pad(ticket.special, game)}</span>}
     </div>
   )
@@ -194,21 +197,34 @@ export function FormSelect({ forms, value, onChange }: { forms: FormOption[]; va
   </select></label>
 }
 
-export function StructureSummary({ structure, game }: { structure: TicketStructure; game: Game }) {
+export function StructureSummary({ structure, game, winning }: { structure: TicketStructure; game: Game; winning?: DrawNumbers }) {
   return <section className="ticket-structure" aria-label="票型号码">
     <h3>{structure.label}</h3>
     <div className="structure-zones">
-      {structure.zones.map(zone => <div className="structure-zone" key={zone.label}>
+      {structure.zones.map((zone, index) => {
+        const position = structure.kind === 'positions' && index < games[game].positions.length
+        const drawn = winning && (position ? [winning.main[index]] :
+          structure.kind !== 'positions' && index === 0 ? winning.main : winning.extra)
+        const numbers = [...zone.fixed, ...zone.pool]
+        const markers = numbers.map((number, i) => {
+          const hit = drawn && numbers.slice(0, i + 1).filter(n => n === number).length <= drawn.filter(n => n === number).length
+          const special = game === 'qlc' && index === 0 && winning?.special === number
+          return <b className={special ? 'special-hit' : hit ? 'hit' : undefined} key={i}>
+            {pad(number, game)}{(hit || special) && <span className="sr-only"> {special ? '命中特别号码' : '命中'}</span>}
+          </b>
+        })
+        return <div className="structure-zone" key={zone.label}>
         <strong>{zone.label}</strong>
         {!!zone.fixed.length && <div className="structure-line">
-          <span>胆码</span><div className="structure-numbers bankers">{zone.fixed.map((n, i) => <b key={i}>{pad(n, game)}</b>)}</div>
+          <span>胆码</span><div className="structure-numbers bankers">{markers.slice(0, zone.fixed.length)}</div>
         </div>}
         <div className="structure-line">
           {structure.kind !== 'positions' && <span>{zone.fixed.length ? '拖码' : '号码'}</span>}
-          <div className="structure-numbers">{zone.pool.map(n => <b key={n}>{pad(n, game)}</b>)}</div>
+          <div className="structure-numbers">{markers.slice(zone.fixed.length)}</div>
         </div>
         {!!zone.fixed.length && zone.take > 0 && <small>每注从拖码中取 {zone.take} 个</small>}
-      </div>)}
+        </div>
+      })}
     </div>
   </section>
 }

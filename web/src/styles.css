@@ -830,3 +830,33 @@ th { color: var(--muted); background: #f8f8fc; font-size: 12px; }
   .ticket-row .ticket-reason { padding-left: 4px; padding-right: 4px; }
   .ticket-check > div { grid-template-columns: minmax(53px, 80px) minmax(0, 1fr); }
 }
+
+.ledger-ticket-numbers { --ledger-hit: #156652; --ledger-special-hit: #875000; }
+.ledger-win-count { color: #17654f; }
+.ledger-draw {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 11px; padding: 7px 10px;
+  background: #f7f6fc; border-radius: 8px;
+}
+.ledger-draw strong { font-size: 12px; color: var(--muted); }
+.ledger-number-legend { display: flex; gap: 5px 13px; flex-wrap: wrap; margin: 7px 0; color: var(--muted); font-size: 12px; }
+.ledger-number-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.ledger-number-legend i { width: 10px; height: 10px; border-radius: 50%; background: var(--ledger-hit); }
+.ledger-number-legend i.special { background: var(--ledger-special-hit); }
+.ledger-ticket-numbers .ball.hit, .ledger-ticket-numbers .structure-numbers b.hit {
+  color: white; background: var(--ledger-hit); outline: none;
+}
+.ledger-ticket-numbers .ball.special-hit, .ledger-ticket-numbers .structure-numbers b.special-hit {
+  color: white; background: var(--ledger-special-hit); outline: none;
+}
+.ledger-ticket-numbers .balls.small { --ball-size: 23px; }
+.ledger-ticket-numbers .balls.small .ball { font-size: 11px; }
+.ledger-ticket-numbers .ledger-number-list { gap: 5px; }
+.ledger-ticket-numbers .ledger-number-list > li { padding: 6px 7px; border-radius: 7px; }
+.ledger-ticket-numbers .ledger-winning-line { background: #edf7f2; }
+.ledger-combo-award { margin-inline-start: auto; color: var(--ledger-hit); font-size: 12px; }
+.ledger-winning-list { margin: 9px 0; padding: 8px; border: 1px solid var(--line); border-radius: 9px; }
+.ledger-winning-heading, .ledger-winning-pages {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; color: var(--muted); font-size: 12px;
+}
+.ledger-winning-heading { margin: 0 2px 7px; }
+.ledger-winning-heading h3 { font-size: 14px; color: var(--ink); }

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, games } from './shared'
 import type { Numbers } from './calculator-entry'
-import type { Form, Game, Ticket, TicketStructure } from './types'
+import type { DrawNumbers, Form, Game, Ticket, TicketStructure } from './types'
 
 type Manual = { kind: 'manual'; groups: Numbers[]; labels: string[] }
 type Recommendation = { kind: 'recommendation'; tickets: Ticket[]; name: string; version: string; structure?: TicketStructure }
@@ -9,7 +9,9 @@ type Recommendation = { kind: 'recommendation'; tickets: Ticket[]; name: string;
 export type Purchase = {
   game: Game; issue: string; play: string; form: Form; multiplier: number; numbers: Manual | Recommendation
 }
-export type Settlement = { revision: number; wins: number; knownPrize: number; prize: number | null }
+export type Settlement = { revision: number; wins: number; knownPrize: number; prize: number | null; draw?: DrawNumbers }
+export type WinningCombination = { index: number; ticket: Ticket; grade: string; prize: number | null }
+export type WinningPage = { offset: number; pageSize: number; total: number; rows: WinningCombination[] }
 type Check = { count: number; cost: number; settlement: Settlement | null }
 export type PurchaseRecord = Purchase & Check & { id: string; savedAt: string; paid: number; received: number | null }
 
@@ -24,12 +26,13 @@ export function readAmount(text: string, fallback: number | null) {
   return Number(whole) * 100 + Number(fraction.padEnd(2, '0'))
 }
 
-export function checkPurchase(purchase: Purchase, signal?: AbortSignal) {
+export function checkPurchase(purchase: Purchase, signal?: AbortSignal, winningOffset?: number) {
   const { game, issue, play, form, multiplier, numbers } = purchase
   const selection = numbers.kind === 'manual'
     ? { kind: numbers.kind, groups: numbers.groups }
     : { kind: numbers.kind, tickets: numbers.tickets }
-  return api<Check>('/api/ledger/check', {
+  const path = '/api/ledger/check' + (winningOffset == null ? '' : '?winningOffset=' + winningOffset)
+  return api<Check & { winningPage?: WinningPage }>(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ game, issue, play, form, multiplier, numbers: selection }),
@@ -60,6 +63,11 @@ function validRecord(value: unknown): value is PurchaseRecord {
   const settlement = value.settlement
   if (settlement !== null && (!object(settlement) || !integer(settlement.revision, 1) || !integer(settlement.wins) ||
     !integer(settlement.knownPrize) || (settlement.prize !== null && !integer(settlement.prize)))) return false
+  if (object(settlement) && settlement.draw !== undefined) {
+    const draw = settlement.draw
+    if (!object(draw) || !digits(draw.main) || !digits(draw.extra) ||
+      (draw.special !== null && (!integer(draw.special, 1) || Number(draw.special) > 80))) return false
+  }
   const numbers = value.numbers
   if (!object(numbers)) return false
   if (numbers.kind === 'manual') {

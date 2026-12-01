@@ -230,12 +230,19 @@ async fn calculate_prize(
     Ok(Json(result).into_response())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LedgerCheckQuery {
+    winning_offset: Option<usize>,
+}
+
 async fn ledger_check(
     State(lab): State<Arc<Lab>>,
+    Query(query): Query<LedgerCheckQuery>,
     Json(input): Json<ledger::Purchase>,
 ) -> ApiResult {
     let draw = lab.store()?.draw(input.game, &input.issue)?;
-    let result = tokio::task::spawn_blocking(move || input.check(draw))
+    let result = tokio::task::spawn_blocking(move || input.check(draw, query.winning_offset))
         .await
         .map_err(anyhow::Error::from)?
         .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
