@@ -22,18 +22,26 @@ pub struct Request<'a> {
     pub play: &'a str,
     pub count: usize,
     pub role: Role,
+    pub sample: u8,
     pub history: &'a [Draw],
 }
 
 impl Request<'_> {
     fn rng(&self, context: &str) -> Random {
-        Random::new(&format!(
-            "lottery-lab/v1/{}/{}/{}/{}/{context}",
+        let play = match (self.game, self.play) {
+            (Game::Dlt, "add") => "standard",
+            (_, play) => play,
+        };
+        let mut seed = format!(
+            "lottery-lab/v1/{}/{}/{play}/{}/{context}",
             self.game,
             self.issue,
-            self.play,
             self.role.code()
-        ))
+        );
+        if self.sample != 0 {
+            seed.push_str(&format!("/sample/{}", self.sample));
+        }
+        Random::new(&seed)
     }
 
     fn plan(
@@ -368,6 +376,7 @@ mod tests {
                         play: &play,
                         count: ARCHIVE_TICKETS,
                         role,
+                        sample: 0,
                         history: &[],
                     };
                     let plan = generate(&request)?;
@@ -548,6 +557,7 @@ mod tests {
             play: "standard",
             count: 12,
             role: Role::Primary,
+            sample: 0,
             history: std::slice::from_ref(&draw),
         })?;
         assert_eq!(plan.tickets.iter().collect::<BTreeSet<_>>().len(), 12);

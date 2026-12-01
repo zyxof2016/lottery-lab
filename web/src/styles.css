@@ -391,6 +391,7 @@ select {
 .diagnosis-list li span { color: var(--muted); }
 .comparison-summary { margin-bottom: 15px; padding-bottom: 5px; }
 .compare-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 4px 19px 13px; }
+.validation-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .metric-card { padding: 13px; border: 1px solid #e9e8f3; border-radius: 11px; background: #faf9ff; }
 .metric-role { display: flex; gap: 6px; align-items: center; font-weight: 700; font-size: 13px; }
 .metric-role i { width: 7px; height: 7px; border-radius: 50%; background: #8b91a6; }
@@ -408,6 +409,8 @@ th, td { padding: 7px 10px; border-top: 1px solid var(--line); white-space: nowr
 th { color: var(--muted); background: #f8f8fc; font-size: 12px; }
 .comparison-table th, .comparison-table td { padding: 8px 15px; }
 .comparison-table td small { display: block; margin-top: 3px; color: var(--quiet); font-size: 11px; }
+.validation-table th[scope="row"] { background: transparent; }
+.validation-table small { display: block; margin-top: 3px; color: var(--quiet); font-size: 11px; font-weight: 400; }
 
 @media (max-width: 1240px) {
   :root { --side-width: 197px; }
@@ -488,6 +491,7 @@ th { color: var(--muted); background: #f8f8fc; font-size: 12px; }
   .draw-calculate { top: 7px; }
   .draw-period strong { font-size: 12px; }
   .compare-grid { grid-template-columns: minmax(0, 1fr); }
+  .validation-table th, .validation-table td { padding: 8px; white-space: normal; }
   .search-box input { font-size: 12px; }
 }
 @media (max-width: 365px) {

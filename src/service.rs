@@ -3,6 +3,7 @@ use crate::{
     games::{self, ARCHIVE_TICKETS, Request},
     official::Official,
     store::{RecordedDraw, Store},
+    validation::{self, ReplayValidation},
 };
 use anyhow::Context;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
@@ -277,6 +278,7 @@ impl Lab {
             play,
             count,
             role,
+            sample: 0,
             history: &history,
         };
         let plan = match selection {
@@ -334,6 +336,7 @@ impl Lab {
                             play: &play,
                             count: ARCHIVE_TICKETS,
                             role,
+                            sample: 0,
                             history: &history,
                         },
                         form,
@@ -384,18 +387,22 @@ impl Lab {
             "该玩法不支持这个票型"
         );
         let mut rows = Vec::new();
+        let mut replay_points = Vec::new();
         if historical {
             let history = self.history(game, limit + 40)?;
             let first = history.len().saturating_sub(limit).max(10);
             for index in first..history.len() {
                 let draw = &history[index];
-                let results = Role::ALL
-                    .into_iter()
-                    .map(|role| {
-                        replay_plan(play, form, role, draw, &history[..index])
-                            .map(|(_, result)| result)
-                    })
-                    .collect::<anyhow::Result<Vec<_>>>()?;
+                let request = replay_request(play, Role::Baseline, draw, &history[..index]);
+                let resolve = |role| {
+                    replay_plan(&Request { role, ..request }, form, draw).map(|(_, result)| result)
+                };
+                let results = [
+                    resolve(Role::Primary)?,
+                    resolve(Role::Challenger)?,
+                    resolve(Role::Baseline)?,
+                ];
+                replay_points.push(validation::observe(&request, form, draw, &results)?);
                 rows.push(ComparisonRow::new(draw, results));
             }
         } else {
@@ -442,6 +449,7 @@ impl Lab {
             mixed_versions: variants.len() > 1,
             rows,
             metrics,
+            validation: validation::summarize(&replay_points),
         })
     }
 
@@ -466,7 +474,11 @@ impl Lab {
             .take(index)
             .map(|row| row.draw)
             .collect();
-        let (plan, result) = replay_plan(play, form, role, &draw.draw, &history)?;
+        let (plan, result) = replay_plan(
+            &replay_request(play, role, &draw.draw, &history),
+            form,
+            &draw.draw,
+        )?;
         Ok(Some(ReplayDetail {
             input_issue: history.last().unwrap().issue.clone(),
             guide: crate::calculator::guide(game, play, Some(&draw.draw)),
@@ -477,24 +489,29 @@ impl Lab {
     }
 }
 
-fn replay_plan(
-    play: &str,
-    form: Form,
+fn replay_request<'a>(
+    play: &'a str,
     role: Role,
+    draw: &'a Draw,
+    history: &'a [Draw],
+) -> Request<'a> {
+    Request {
+        game: draw.game,
+        issue: &draw.issue,
+        play,
+        count: ARCHIVE_TICKETS,
+        role,
+        sample: 0,
+        history,
+    }
+}
+
+fn replay_plan(
+    request: &Request<'_>,
+    form: Form,
     draw: &Draw,
-    history: &[Draw],
 ) -> anyhow::Result<(Plan, PlanResult)> {
-    let plan = games::forms::generate_form(
-        &Request {
-            game: draw.game,
-            issue: &draw.issue,
-            play,
-            count: ARCHIVE_TICKETS,
-            role,
-            history,
-        },
-        form,
-    )?;
+    let plan = games::forms::generate_form(request, form)?;
     let result = games::settle(draw.game, &plan, draw);
     Ok((plan, result))
 }
@@ -563,6 +580,8 @@ pub struct Comparison {
     mixed_versions: bool,
     rows: Vec<ComparisonRow>,
     metrics: Vec<ComparisonMetrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    validation: Option<ReplayValidation>,
 }
 
 #[derive(Serialize)]
@@ -574,7 +593,7 @@ struct ComparisonRow {
 }
 
 impl ComparisonRow {
-    fn new(draw: &Draw, results: Vec<PlanResult>) -> Self {
+    fn new(draw: &Draw, results: impl IntoIterator<Item = PlanResult>) -> Self {
         Self {
             issue: draw.issue.clone(),
             date: draw.date,

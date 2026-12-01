@@ -5,10 +5,15 @@ use std::collections::{BTreeSet, HashSet};
 pub fn generate(request: &Request<'_>) -> Plan {
     let front: Vec<_> = (1..=35).collect();
     let back: Vec<_> = (1..=12).collect();
+    let added = request.play == "add";
     if request.role == Role::Baseline {
-        return baseline(request, |rng| {
+        let mut plan = baseline(request, |rng| {
             Ticket::new(rng.sample(&front, 5), rng.sample(&back, 2))
         });
+        if added {
+            plan.version = "dlt-uniform-v2".into();
+        }
+        return plan;
     }
 
     let mut rng = request.rng("joint-zones");
@@ -72,7 +77,12 @@ pub fn generate(request: &Request<'_>) -> Plan {
         } else {
             "双区低重叠"
         },
-        if challenger { "joint-v1" } else { "overlap-v1" },
+        match (challenger, added) {
+            (true, true) => "joint-v2",
+            (true, false) => "joint-v1",
+            (false, true) => "overlap-v2",
+            (false, false) => "overlap-v1",
+        },
         tickets,
         vec![
             format!("从 {size} 个合法的 5＋2 候选中逐注选择，同时评估前区和后区。"),
@@ -154,4 +164,43 @@ pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {
     }
     add_spread_diagnosis(&mut diagnoses, plan, draw);
     diagnoses
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::games::forms;
+
+    #[test]
+    fn added_play_keeps_ticket_numbers_for_every_form_and_strategy() -> anyhow::Result<()> {
+        for (form, _) in forms::options(Game::Dlt, "add") {
+            for role in Role::ALL {
+                let request = Request {
+                    game: Game::Dlt,
+                    issue: "26138",
+                    play: "standard",
+                    count: 8,
+                    role,
+                    sample: 0,
+                    history: &[],
+                };
+                let basic = forms::generate_form(&request, form)?;
+                let added = forms::generate_form(
+                    &Request {
+                        play: "add",
+                        ..request
+                    },
+                    form,
+                )?;
+                assert_eq!(basic.tickets, added.tickets);
+                assert_eq!(
+                    serde_json::to_value(&basic.structure)?,
+                    serde_json::to_value(&added.structure)?
+                );
+                assert_eq!(basic.cost * 3, added.cost * 2);
+                assert_ne!(basic.version, added.version);
+            }
+        }
+        Ok(())
+    }
 }

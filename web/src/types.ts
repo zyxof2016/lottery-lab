@@ -122,10 +122,33 @@ export type ComparisonValue = {
   bestMain: number
   ticketCount: number
 }
+export type ValidationStrategy = {
+  role: 'primary' | 'challenger'
+  winRate: number
+  winRateDelta: number
+  meanNetDelta: number | null
+  netDeltaWithoutLargest: number | null
+  largestImpact: { issue: string; delta: number } | null
+}
+export type ValidationSegment = {
+  issues: number
+  firstIssue: string
+  lastIssue: string
+  payoutIssues: number
+  randomWinRate: number
+  strategies: ValidationStrategy[]
+}
+export type ReplayValidation = {
+  randomRuns: number
+  overall: ValidationSegment
+  earlier: ValidationSegment | null
+  later: ValidationSegment | null
+}
 export type Comparison = {
   historical: boolean
   qualified: number
   mixedVersions: boolean
+  validation?: ReplayValidation
   rows: { issue: string; date: string; results: ComparisonValue[] }[]
   metrics: {
     role: Role

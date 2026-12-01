@@ -219,6 +219,7 @@ mod tests {
                     play,
                     count: 8,
                     role,
+                    sample: 0,
                     history: &[],
                 };
                 let plan = generate_sized(&request, &selection)?;

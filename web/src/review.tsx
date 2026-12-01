@@ -3,6 +3,7 @@ import { Archive, BarChart3, Download, FlaskConical, Info, LockKeyhole } from 'l
 import { PageIntro, TicketRows, type Navigate } from './pages'
 import type { PlanPurchase } from './ledger-entry'
 import { DiagnosisPanel, PlanEvidence } from './plan-evidence'
+import { ReplayValidationPanel } from './replay-validation'
 import { Balls, dateLabel, Empty, formOptions, FormSelect, fullTime, games, money, PanelHeading, PlaySelect, roleLabels, roles, singleForm, Status, StructureSummary, useRemote } from './shared'
 import type { ArchiveDetail, ArchiveRow, Comparison, Form, Game, GameOverview, ReplayDetail, Role } from './types'
 
@@ -90,17 +91,19 @@ export function ArchivesPage({ game, overview, version, issue, navigate, notice,
 
 export function ReviewPage({ game, overview, version, navigate }: Props) {
   const [play, setPlay] = useState(games[game].defaultPlay)
-  const [historical, setHistorical] = useState(false)
-  const [limit, setLimit] = useState(20)
+  const [preferredHistory, setHistorical] = useState<boolean>()
+  const [preferredLimit, setLimit] = useState<number>()
   const [preferredForm, setForm] = useState<Form>('single')
   const [replayIssue, setReplayIssue] = useState<string>()
+  const historical = preferredHistory ?? (overview?.archiveCount === 0)
+  const limit = preferredLimit ?? (historical ? 50 : 20)
   const forms = formOptions(overview, play)
   const form = forms.some(item => item.id === preferredForm) ? preferredForm : 'single'
   const comparison = useRemote<Comparison>('/api/compare?game=' + game + '&play=' + play + '&form=' + form + '&historical=' + historical + '&limit=' + limit, version)
   const result = comparison.data
 
   return <>
-    <PageIntro title="策略复盘" description="在共同期次、同玩法、同票型和同成本下比较三套策略。" game={game} navigate={navigate} page="review" />
+    <PageIntro title="策略复盘" description="按同一期次、玩法、票型和成本比较主策略、实验策略和随机对照。" game={game} navigate={navigate} page="review" />
     <div className="panel control-strip">
       <div><span>复盘类型</span><div className="segmented">
         <button type="button" aria-pressed={!historical} className={historical ? '' : 'active'} onClick={() => setHistorical(false)}>留档实绩</button>
@@ -108,21 +111,22 @@ export function ReviewPage({ game, overview, version, navigate }: Props) {
       </div></div>
       <PlaySelect game={game} options={overview?.plays} value={play} onChange={setPlay} />
       <FormSelect forms={forms} value={form} onChange={setForm} />
-      <label><span>期次范围</span><select aria-label="期次范围" value={limit} onChange={event => setLimit(Number(event.target.value))}>{[10, 20, 40].map(n => <option value={n} key={n}>最近 {n} 期</option>)}</select></label>
+      <label><span>期次范围</span><select aria-label="期次范围" value={limit} onChange={event => setLimit(Number(event.target.value))}>{[10, 20, 40, 50].map(n => <option value={n} key={n}>最近 {n} 期</option>)}</select></label>
     </div>
     {result && result.rows.length > 0 ? <>
+      {historical && result.validation && <ReplayValidationPanel validation={result.validation} />}
       <section className="panel comparison-summary">
-        <PanelHeading title={historical ? '历史回放对照' : '真实留档对照'} meta={'共同期次 ' + result.rows.length + ' 期 · 奖额完整 ' + result.qualified + ' 期 · 每套每期 ' + (result.rows[0].results[0]?.ticketCount || 8) + ' 注'}
+        <PanelHeading title={historical ? '逐期票组汇总' : '真实留档对照'} meta={'共同期次 ' + result.rows.length + ' 期 · 奖额完整 ' + result.qualified + ' 期 · 每套每期 ' + (result.rows[0].results[0]?.ticketCount || 8) + ' 注'}
           action={<span className="feature-icon"><FlaskConical size={20} /></span>} />
         {result.metrics.length > 0 ? <div className="compare-grid">{result.metrics.map(metric => <article className="metric-card" key={metric.role}>
           <div className="metric-role"><i className={metric.role} />{roleLabels[metric.role]}</div><h3>{money(metric.prize - metric.cost)}</h3>
           <span>累计模拟净额 · {metric.winIssues}/{metric.draws} 期见奖</span>
           <dl><div><dt>成本</dt><dd>{money(metric.cost)}</dd></div><div><dt>奖金</dt><dd>{money(metric.prize)}</dd></div>
-            {metric.pairedMeanDelta != null && <div><dt>每期较随机净额差</dt><dd>{money(metric.pairedMeanDelta)}</dd></div>}
-            {metric.pairedInterval && <div><dt>近似 95% 区间</dt><dd>{money(metric.pairedInterval[0])} 至 {money(metric.pairedInterval[1])}</dd></div>}
+            {!historical && metric.pairedMeanDelta != null && <div><dt>每期较随机净额差</dt><dd>{money(metric.pairedMeanDelta)}</dd></div>}
+            {!historical && metric.pairedInterval && <div><dt>近似 95% 区间</dt><dd>{money(metric.pairedInterval[0])} 至 {money(metric.pairedInterval[1])}</dd></div>}
           </dl><small>{metric.version}</small>
         </article>)}</div> : <div className="hint"><Info size={16} />{result.mixedVersions ? '存在多个策略版本，请按下方逐期查看。' : '暂时没有三个方案的奖额均已公布的期次。'}</div>}
-        <div className="hint"><Info size={16} />{historical ? '每期只使用该期之前的开奖数据生成方案。' : '这里只统计开奖前实际冻结的票组。'} {form === 'single' ? '随机对照为同注数的一组固定抽样。' : '随机对照在同一票型内抽取号码，按实际展开注数计算。'}</div>
+        <div className="hint"><Info size={16} /><span>{historical ? '每期只使用该期之前的开奖数据生成方案。此处及下方逐期表展示固定一组随机票。' : '这里只统计开奖前实际冻结的票组。'} {form === 'single' ? '每组票采用相同注数。' : '各组使用同一票型，按实际展开注数计算。'}</span></div>
       </section>
       <section className="panel data-panel">
         <PanelHeading title="逐期对照" action={<span className="feature-icon neutral"><BarChart3 size={18} /></span>} />

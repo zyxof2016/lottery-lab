@@ -320,6 +320,7 @@ mod tests {
             play: "standard",
             count: 8,
             role: Role::Primary,
+            sample: 0,
             history: std::slice::from_ref(&prior),
         })?;
         store.ingest(&[prior], issue.freeze_at)?;
