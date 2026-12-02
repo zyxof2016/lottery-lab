@@ -1,6 +1,9 @@
 use crate::{
-    domain::{Capture, Draw, Form, Game, Issue, Plan, PlanResult, Role, digest},
-    games::{self, ARCHIVE_TICKETS, Request},
+    domain::{Capture, Draw, Form, Game, Issue, Money, Plan, PlanResult, Role, digest},
+    games::{
+        self, ARCHIVE_TICKETS, Request,
+        forms::sizing::budgets::{self, Budget},
+    },
     official::Official,
     store::{RecordedDraw, Store},
     validation::{self, ReplayValidation},
@@ -259,11 +262,9 @@ impl Lab {
             && let Some(detail) = self.store()?.archive(game, &issue.issue)?
         {
             let capture = detail.archive.capture;
-            if let Some(plan) = capture
-                .plans
-                .into_iter()
-                .find(|plan| plan.play == play && plan.form == form && plan.role == role)
-            {
+            if let Some(plan) = capture.plans.into_iter().find(|plan| {
+                plan.play == play && plan.form == form && plan.role == role && !plan.extra_budget
+            }) {
                 return Ok(Some(Preview {
                     input_issue: capture.input_issue,
                     issue: capture.issue,
@@ -282,7 +283,9 @@ impl Lab {
             history: &history,
         };
         let plan = match selection {
-            Some(selection) => games::forms::generate_sized(&request, selection),
+            Some(selection) => {
+                games::forms::generate_sized(&request, selection, games::forms::SizingMode::Custom)
+            }
             None => games::forms::generate_form(&request, form),
         }?;
         Ok(Some(Preview {
@@ -328,9 +331,9 @@ impl Lab {
         let mut plans = Vec::new();
         for (play, _) in game.plays() {
             for (form, _) in games::forms::options(game, &play) {
-                for role in Role::ALL {
-                    plans.push(games::forms::generate_form(
-                        &Request {
+                for budget in budgets::list(game, &play, form)? {
+                    for role in Role::ALL {
+                        plans.push(budget.generate(&Request {
                             game,
                             issue: &issue.issue,
                             play: &play,
@@ -338,9 +341,8 @@ impl Lab {
                             role,
                             sample: 0,
                             history: &history,
-                        },
-                        form,
-                    )?);
+                        })?);
+                    }
                 }
             }
         }
@@ -372,56 +374,46 @@ impl Lab {
         &self,
         game: Game,
         play: &str,
-        form: Form,
-        historical: bool,
+        scope: ReviewScope,
         limit: usize,
     ) -> anyhow::Result<Comparison> {
-        anyhow::ensure!(
-            game.plays().iter().any(|(id, _)| id == play),
-            "该彩种不支持这个玩法"
-        );
-        anyhow::ensure!(
-            games::forms::options(game, play)
-                .iter()
-                .any(|(id, _)| *id == form),
-            "该玩法不支持这个票型"
-        );
         let mut rows = Vec::new();
         let mut replay_points = Vec::new();
-        if historical {
-            let history = self.history(game, limit + 40)?;
-            let first = history.len().saturating_sub(limit).max(10);
-            for index in first..history.len() {
-                let draw = &history[index];
-                let request = replay_request(play, Role::Baseline, draw, &history[..index]);
-                let resolve = |role| {
-                    replay_plan(&Request { role, ..request }, form, draw).map(|(_, result)| result)
-                };
-                let results = [
-                    resolve(Role::Primary)?,
-                    resolve(Role::Challenger)?,
-                    resolve(Role::Baseline)?,
-                ];
-                replay_points.push(validation::observe(&request, form, draw, &results)?);
-                rows.push(ComparisonRow::new(draw, results));
-            }
-        } else {
-            let store = self.store()?;
-            for row in store.archive_rows(game, limit)? {
-                let Some(detail) = store.archive(game, &row.issue)? else {
-                    continue;
-                };
-                let Some(draw) = detail.draw else { continue };
-                let results: Vec<_> = detail
-                    .results
-                    .into_iter()
-                    .filter(|result| result.play == play && result.form == form)
-                    .collect();
-                if results.len() == 3 {
-                    rows.push(ComparisonRow::new(&draw.draw, results));
+        let historical = matches!(&scope, ReviewScope::Historical(_));
+        match scope {
+            ReviewScope::Historical(budget) => {
+                let history = self.history(game, limit + 40)?;
+                let first = history.len().saturating_sub(limit).max(10);
+                for index in first..history.len() {
+                    let draw = &history[index];
+                    let request = replay_request(play, Role::Baseline, draw, &history[..index]);
+                    let resolve = |role| {
+                        replay_plan(&Request { role, ..request }, &budget, draw)
+                            .map(|(_, result)| result)
+                    };
+                    let results = [
+                        resolve(Role::Primary)?,
+                        resolve(Role::Challenger)?,
+                        resolve(Role::Baseline)?,
+                    ];
+                    replay_points.push(validation::observe(&request, &budget, draw, &results)?);
+                    rows.push(ComparisonRow::new(draw, results));
                 }
             }
-            rows.reverse();
+            ReviewScope::Archived { form, cost } => {
+                let records = self
+                    .store()?
+                    .archive_results(game, play, form, cost, limit)?;
+                for (draw, results) in records {
+                    if let [primary, challenger, baseline] = results.as_slice()
+                        && [primary.role, challenger.role, baseline.role] == Role::ALL
+                        && primary.cost == baseline.cost
+                        && challenger.cost == baseline.cost
+                    {
+                        rows.push(ComparisonRow::new(&draw, results));
+                    }
+                }
+            }
         }
 
         let variants: BTreeSet<_> = rows
@@ -429,7 +421,7 @@ impl Lab {
             .map(|row| {
                 row.results
                     .iter()
-                    .map(|result| &result.version)
+                    .map(|result| (&result.version, result.cost))
                     .collect::<Vec<_>>()
             })
             .collect();
@@ -458,7 +450,7 @@ impl Lab {
         game: Game,
         issue: &str,
         play: &str,
-        form: Form,
+        budget: &Budget,
         role: Role,
         limit: usize,
     ) -> anyhow::Result<Option<ReplayDetail>> {
@@ -476,7 +468,7 @@ impl Lab {
             .collect();
         let (plan, result) = replay_plan(
             &replay_request(play, role, &draw.draw, &history),
-            form,
+            budget,
             &draw.draw,
         )?;
         Ok(Some(ReplayDetail {
@@ -508,12 +500,17 @@ fn replay_request<'a>(
 
 fn replay_plan(
     request: &Request<'_>,
-    form: Form,
+    budget: &Budget,
     draw: &Draw,
 ) -> anyhow::Result<(Plan, PlanResult)> {
-    let plan = games::forms::generate_form(request, form)?;
+    let plan = budget.generate(request)?;
     let result = games::settle(draw.game, &plan, draw);
     Ok((plan, result))
+}
+
+pub enum ReviewScope {
+    Historical(Budget),
+    Archived { form: Form, cost: Option<Money> },
 }
 
 #[derive(Serialize)]
@@ -780,7 +777,13 @@ mod tests {
         );
         assert_eq!(
             snapshot.archive.capture.plans.len(),
-            3 * games::forms::options(game, game.default_play()).len()
+            3 * games::forms::options(game, game.default_play())
+                .into_iter()
+                .map(|(form, _)| budgets::list(game, game.default_play(), form)
+                    .map(|plans| plans.len()))
+                .collect::<anyhow::Result<Vec<_>>>()?
+                .into_iter()
+                .sum::<usize>()
         );
         assert_eq!(lab.store()?.archive_count(Game::Dlt)?, 0);
 
@@ -793,11 +796,25 @@ mod tests {
             ..prior
         };
         lab.store()?.ingest(&[result], next.draw_at)?;
-        let live = lab.compare(game, game.default_play(), Form::Single, false, 20)?;
+        let live = lab.compare(
+            game,
+            game.default_play(),
+            ReviewScope::Archived {
+                form: Form::Single,
+                cost: None,
+            },
+            20,
+        )?;
         assert_eq!(live.qualified, 1);
         assert_eq!(live.metrics.len(), 3);
         assert_eq!(live.metrics[0].win_issues, 1);
-        let structured = lab.compare(game, game.default_play(), Form::DantuoBoth, false, 20)?;
+        let form = Form::DantuoBoth;
+        let structured = lab.compare(
+            game,
+            game.default_play(),
+            ReviewScope::Archived { form, cost: None },
+            20,
+        )?;
         assert_eq!(structured.rows.len(), 1);
         assert!(
             structured.rows[0]
@@ -805,10 +822,49 @@ mod tests {
                 .iter()
                 .all(|result| result.ticket_count == 8 && result.cost == 1600)
         );
+        let options = budgets::list(game, game.default_play(), form)?;
+        for budget in options.iter().filter(|budget| !budget.option.is_default) {
+            let cost = budget.option.cost;
+            let comparison = lab.compare(
+                game,
+                game.default_play(),
+                ReviewScope::Archived {
+                    form,
+                    cost: Some(cost),
+                },
+                20,
+            )?;
+            assert_eq!(comparison.rows.len(), 1);
+            for (index, result) in comparison.rows[0].results.iter().enumerate() {
+                assert_eq!(result.role, Role::ALL[index]);
+                assert_eq!(result.cost, cost);
+                assert_eq!(result.ticket_count, budget.option.ticket_count);
+            }
+        }
+        let no_match = lab.compare(
+            game,
+            game.default_play(),
+            ReviewScope::Archived {
+                form,
+                cost: Some(1),
+            },
+            20,
+        )?;
+        assert!(no_match.rows.is_empty());
+        assert_eq!(
+            lab.store()?.archive_rows(game, 20)?[0].frozen_at,
+            next.freeze_at
+        );
+        let default = budgets::list(game, game.default_play(), Form::Single)?.remove(0);
         assert!(
-            lab.compare(game, game.default_play(), Form::Single, true, 20)?
-                .rows
-                .is_empty()
+            lab.compare(
+                game,
+                game.default_play(),
+                ReviewScope::Historical(default),
+                20
+            )?
+            .rows
+            .is_empty()
         );
         assert_eq!(
             lab.store()?
@@ -913,7 +969,11 @@ mod tests {
             let result = detail
                 .results
                 .iter()
-                .find(|outcome| outcome.play == play && outcome.role == Role::Primary)
+                .find(|outcome| {
+                    outcome.play == play
+                        && outcome.form == Form::Single
+                        && outcome.role == Role::Primary
+                })
                 .unwrap();
             assert_eq!(result.outcomes[0].grade.as_deref(), Some(grade));
             assert_eq!(result.outcomes[0].prize, Some(50_000));

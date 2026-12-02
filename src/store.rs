@@ -1,5 +1,5 @@
 use crate::{
-    domain::{Archive, Capture, Draw, Game, Issue, PlanResult, digest},
+    domain::{Archive, Capture, Draw, Form, Game, Issue, Money, PlanResult, digest},
     games,
 };
 use chrono::{DateTime, Utc};
@@ -185,7 +185,12 @@ impl Store {
 
     pub fn archive_rows(&self, game: Game, limit: usize) -> anyhow::Result<Vec<ArchiveRow>> {
         let mut query = self.0.prepare(
-            "SELECT a.issue, a.payload, a.digest, d.revision, s.payload
+            "SELECT a.issue, json_extract(a.payload, '$.issue.date'),
+                    json_extract(a.payload, '$.frozenAt'), a.digest, d.revision,
+                    s.payload IS NOT NULL AND NOT EXISTS (
+                        SELECT 1 FROM json_each(s.payload) r WHERE json_extract(r.value, '$.prize') IS NULL
+                    ),
+                    s.payload IS NULL AND d.revision IS NOT NULL
              FROM archives a
              LEFT JOIN draws d ON d.game = a.game AND d.issue = a.issue AND d.revision =
                  (SELECT MAX(revision) FROM draws WHERE game = a.game AND issue = a.issue)
@@ -193,26 +198,48 @@ impl Store {
              WHERE a.game = ? ORDER BY a.issue DESC LIMIT ?",
         )?;
         let rows = query.query_map(params![game.code(), limit], |row| {
-            let capture: Capture = from_db(row.get::<_, String>(1)?, 1)?;
-            let result: Option<String> = row.get(4)?;
-            let revision: Option<u32> = row.get(3)?;
-            let excluded = result.is_none() && revision.is_some();
-            let settled = match result {
-                Some(value) => from_db::<Vec<PlanResult>>(value, 4)?
-                    .iter()
-                    .all(|plan| plan.prize.is_some()),
-                None => false,
-            };
             Ok(ArchiveRow {
                 issue: row.get(0)?,
-                date: capture.issue.date.to_string(),
-                frozen_at: capture.frozen_at,
-                digest: row.get(2)?,
-                revision,
-                settled,
-                excluded,
+                date: row.get(1)?,
+                frozen_at: row.get(2)?,
+                digest: row.get(3)?,
+                revision: row.get(4)?,
+                settled: row.get(5)?,
+                excluded: row.get(6)?,
             })
         })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn archive_results(
+        &self,
+        game: Game,
+        play: &str,
+        form: Form,
+        cost: Option<Money>,
+        limit: usize,
+    ) -> anyhow::Result<Vec<(Draw, Vec<PlanResult>)>> {
+        let mut query = self.0.prepare(
+            "WITH recent AS (
+                SELECT issue FROM archives WHERE game = ?1 ORDER BY issue DESC LIMIT ?2
+             )
+             SELECT d.payload, (
+                 SELECT json_group_array(json(r.value)) FROM json_each(s.payload) r
+                 WHERE json_extract(r.value, '$.play') = ?3
+                   AND COALESCE(json_extract(r.value, '$.form'), 'single') = ?4
+                   AND ((?5 IS NULL AND COALESCE(json_extract(r.value, '$.extraBudget'), 0) = 0)
+                        OR json_extract(r.value, '$.cost') = ?5)
+             )
+             FROM recent a
+             JOIN draws d ON d.game = ?1 AND d.issue = a.issue AND d.revision =
+                 (SELECT MAX(revision) FROM draws WHERE game = ?1 AND issue = a.issue)
+             JOIN settlements s ON d.game = s.game AND d.issue = s.issue AND d.revision = s.revision
+             ORDER BY a.issue ASC",
+        )?;
+        let rows = query.query_map(
+            params![game.code(), limit, play, form.code(), cost],
+            |row| Ok((from_db(row.get(0)?, 0)?, from_db(row.get(1)?, 1)?)),
+        )?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 

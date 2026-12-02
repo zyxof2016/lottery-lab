@@ -1,6 +1,6 @@
 use crate::{
-    domain::{Draw, Form, PlanResult, Role},
-    games::{self, Request},
+    domain::{Draw, PlanResult, Role},
+    games::{self, Request, forms::sizing::budgets::Budget},
 };
 use serde::Serialize;
 
@@ -8,7 +8,7 @@ const RANDOM_RUNS: u8 = 16;
 
 pub fn observe(
     request: &Request<'_>,
-    form: Form,
+    budget: &Budget,
     draw: &Draw,
     results: &[PlanResult; 3],
 ) -> anyhow::Result<ReplayPoint> {
@@ -22,7 +22,7 @@ pub fn observe(
     let mut random_wins = u8::from(baseline.wins > 0);
     let mut random_prize = baseline.prize.map(u128::from);
     for sample in 1..RANDOM_RUNS {
-        let plan = games::forms::generate_form(&Request { sample, ..*request }, form)?;
+        let plan = budget.generate(&Request { sample, ..*request })?;
         anyhow::ensure!(plan.cost == cost, "随机对照成本不一致");
         let mut won = false;
         let prize: Option<u128> = plan

@@ -256,6 +256,7 @@ summary::-webkit-details-marker { display: none; }
 .plan-cost { text-align: right; min-width: 72px; }
 .plan-cost strong { font-size: 17px; font-variant-numeric: tabular-nums; }
 .plan-cost span { white-space: nowrap; }
+.plan-cost span + strong { margin-top: 4px; }
 .ticket-rows { margin: 0 19px; }
 .ticket-row { border-bottom: 1px solid #eeeff5; }
 .ticket-row summary {

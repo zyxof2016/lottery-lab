@@ -62,6 +62,7 @@ impl Request<'_> {
             name: name.into(),
             version: format!("{}-{version}", self.game),
             cost: tickets.len() as u64 * if self.play == "add" { 300 } else { 200 },
+            extra_budget: false,
             tickets,
             reasons,
             ticket_reasons,
@@ -154,6 +155,7 @@ pub fn settle(game: Game, plan: &Plan, draw: &Draw) -> PlanResult {
         role: plan.role,
         version: plan.version.clone(),
         cost: plan.cost,
+        extra_budget: plan.extra_budget,
         prize: outcomes.iter().map(|outcome| outcome.prize).sum(),
         wins: outcomes
             .iter()

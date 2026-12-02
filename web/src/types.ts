@@ -3,6 +3,7 @@ export type Role = 'primary' | 'challenger' | 'baseline'
 export type Page = 'home' | 'plan' | 'draws' | 'calculator' | 'ledger' | 'trends' | 'archives' | 'review'
 
 export type Form = 'single' | 'multiple' | 'multiple_front' | 'multiple_back' | 'multiple_both' | 'dantuo' | 'dantuo_front' | 'dantuo_back' | 'dantuo_both'
+export type BudgetOption = { cost: number; ticketCount: number; isDefault: boolean }
 export type FormOption = { id: Form; label: string }
 export type Play = { id: string; label: string; forms: FormOption[] }
 export type TicketStructure = {
@@ -56,6 +57,7 @@ export type Plan = {
   version: string
   tickets: Ticket[]
   cost: number
+  extraBudget?: boolean
   reasons: string[]
   ticketReasons: string[]
   trace: {
@@ -109,7 +111,7 @@ export type ArchiveDetail = {
   }
   draw: Draw | null
   results: PlanResult[]
-  explanations?: { play: string; form: Form; role: Role; selectionOrder: string[]; diagnoses: Diagnosis[] | null }[]
+  explanations?: { play: string; form: Form; role: Role; cost: number; selectionOrder: string[]; diagnoses: Diagnosis[] | null }[]
   guides?: Record<string, PrizeGuide>
 }
 export type ReplayDetail = { inputIssue: string; draw: Draw; plan: Plan; result: PlanResult; guide: PrizeGuide }

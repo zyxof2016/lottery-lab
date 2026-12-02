@@ -246,6 +246,7 @@ pub fn generate_form(request: &Request<'_>, form: Form) -> anyhow::Result<Plan> 
 pub fn generate_sized(
     request: &Request<'_>,
     selection: &sizing::Selection,
+    mode: SizingMode,
 ) -> anyhow::Result<Plan> {
     generate_structured(
         request,
@@ -253,8 +254,14 @@ pub fn generate_sized(
         selection.label,
         selection.kind,
         selection.specs.clone(),
-        Some(&selection.key),
+        Some((&selection.key, mode)),
     )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SizingMode {
+    Custom,
+    Budget,
 }
 
 fn generate_structured(
@@ -263,7 +270,7 @@ fn generate_structured(
     label: &'static str,
     kind: StructureKind,
     specs: Vec<ZoneSpec>,
-    sizing_key: Option<&str>,
+    sizing: Option<(&str, SizingMode)>,
 ) -> anyhow::Result<Plan> {
     let mut plan = generate(&Request {
         count: 12,
@@ -365,8 +372,11 @@ fn generate_structured(
         "按{label}规则完整展开 {count} 注，按每注 {} 元计算模拟成本。",
         each / 100
     )];
-    if sizing_key.is_some() {
-        reasons.push("按你指定的胆码、拖码或各位置的号码个数生成。".into());
+    if let Some((_, mode)) = sizing {
+        reasons.push(match mode {
+            SizingMode::Custom => "按你指定的胆码、拖码或各位置的号码个数生成。".into(),
+            SizingMode::Budget => "按此成本档的号码个数组票，三套策略采用相同规格。".into(),
+        });
     }
     if request.role == Role::Baseline {
         plan.name = "同票型随机对照".into();
@@ -376,7 +386,7 @@ fn generate_structured(
             "先按「{}」生成 12 注作为选号参考，再按原候选顺序取各区号码。",
             plan.name
         ));
-        if sizing_key.is_some() {
+        if sizing.is_some() {
             reasons.push("策略候选数量不足时，按期次固定的顺序补足号码。".into());
         }
         if structure.zones.iter().any(|zone| !zone.fixed.is_empty()) {
@@ -396,8 +406,14 @@ fn generate_structured(
 
     plan.form = form;
     plan.structure = Some(structure);
-    plan.version = match sizing_key {
-        Some(key) => format!("{}-{}-custom-{key}-v1", plan.version, form.code()),
+    plan.extra_budget = sizing.is_some_and(|(_, mode)| mode == SizingMode::Budget);
+    plan.version = match sizing {
+        Some((key, SizingMode::Custom)) => {
+            format!("{}-{}-custom-{key}-v1", plan.version, form.code())
+        }
+        Some((key, SizingMode::Budget)) => {
+            format!("{}-{}-budget-{key}-v1", plan.version, form.code())
+        }
         None => format!("{}-{}-v1", plan.version, form.code()),
     };
     plan.tickets = tickets;

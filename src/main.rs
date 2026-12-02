@@ -15,14 +15,17 @@ use axum::{
     routing::{get, post},
 };
 use chrono::Utc;
-use domain::{Diagnosis, Form, Game, Role};
+use domain::{Diagnosis, Form, Game, Money, Role};
 use games::forms::{
     manual::{self, EntryNumbers},
-    sizing,
+    sizing::{
+        self,
+        budgets::{self, Budget},
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use service::Lab;
+use service::{Lab, ReviewScope};
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf, sync::Arc};
 use tower_http::services::ServeDir;
 
@@ -46,6 +49,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/preview", get(preview))
         .route("/preview/sizing", get(preview_sizing))
         .route("/archives", get(archives))
+        .route("/archives/budgets", get(archive_budgets))
         .route("/archives/{game}/{issue}", get(archive))
         .route("/compare", get(comparison))
         .route("/replay/{game}/{issue}", get(replay))
@@ -111,6 +115,7 @@ struct CompareQuery {
     game: Game,
     play: Option<String>,
     form: Option<Form>,
+    cost: Option<Money>,
     historical: Option<bool>,
     limit: Option<usize>,
 }
@@ -119,6 +124,7 @@ struct CompareQuery {
 struct ReplayQuery {
     play: Option<String>,
     form: Option<Form>,
+    cost: Option<Money>,
     role: Option<Role>,
     limit: Option<usize>,
 }
@@ -129,6 +135,7 @@ struct ArchiveExplanation {
     play: String,
     form: Form,
     role: Role,
+    cost: Money,
     selection_order: Vec<String>,
     diagnoses: Option<Vec<Diagnosis>>,
 }
@@ -311,6 +318,15 @@ async fn archives(State(lab): State<Arc<Lab>>, Query(query): Query<GameQuery>) -
     Ok(Json(rows).into_response())
 }
 
+async fn archive_budgets(Query(query): Query<SizingQuery>) -> ApiResult {
+    let (play, form) = review_options(query.game, query.play, Some(query.form))?;
+    let options: Vec<_> = budgets::list(query.game, &play, form)?
+        .into_iter()
+        .map(|budget| budget.option)
+        .collect();
+    Ok(Json(options).into_response())
+}
+
 async fn archive(
     State(lab): State<Arc<Lab>>,
     Path((game, issue)): Path<(Game, String)>,
@@ -336,6 +352,7 @@ async fn archive(
                         row.play == plan.play
                             && row.form == plan.form
                             && row.role == plan.role
+                            && row.cost == plan.cost
                             && row.version == plan.version
                     })
                 })
@@ -344,6 +361,7 @@ async fn archive(
                 play: plan.play.clone(),
                 form: plan.form,
                 role: plan.role,
+                cost: plan.cost,
                 selection_order: games::legacy_order(game, plan),
                 diagnoses,
             });
@@ -381,12 +399,28 @@ fn review_options(
 
 async fn comparison(State(lab): State<Arc<Lab>>, Query(query): Query<CompareQuery>) -> ApiResult {
     let (play, form) = review_options(query.game, query.play, query.form)?;
+    if query
+        .cost
+        .is_some_and(|cost| cost == 0 || cost > i64::MAX as Money)
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "请选择有效的成本档。".into(),
+        ));
+    }
+    let scope = if query.historical.unwrap_or(false) {
+        ReviewScope::Historical(replay_budget(query.game, &play, form, query.cost)?)
+    } else {
+        ReviewScope::Archived {
+            form,
+            cost: query.cost,
+        }
+    };
     let result = tokio::task::spawn_blocking(move || {
         lab.compare(
             query.game,
             &play,
-            form,
-            query.historical.unwrap_or(false),
+            scope,
             query.limit.unwrap_or(20).clamp(1, 50),
         )
     })
@@ -401,12 +435,13 @@ async fn replay(
     Query(query): Query<ReplayQuery>,
 ) -> ApiResult {
     let (play, form) = review_options(game, query.play, query.form)?;
+    let budget = replay_budget(game, &play, form, query.cost)?;
     let result = tokio::task::spawn_blocking(move || {
         lab.replay(
             game,
             &issue,
             &play,
-            form,
+            &budget,
             query.role.unwrap_or(Role::Primary),
             query.limit.unwrap_or(20).clamp(1, 50),
         )
@@ -415,6 +450,18 @@ async fn replay(
     .map_err(anyhow::Error::from)??
     .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "该期不在当前历史回放范围内。".into()))?;
     Ok(Json(result).into_response())
+}
+
+fn replay_budget(
+    game: Game,
+    play: &str,
+    form: Form,
+    cost: Option<Money>,
+) -> Result<Budget, ApiError> {
+    budgets::list(game, play, form)?
+        .into_iter()
+        .find(|budget| cost.map_or(budget.option.is_default, |cost| budget.option.cost == cost))
+        .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "该票型没有此成本档。".into()))
 }
 
 async fn sync(State(lab): State<Arc<Lab>>) -> ApiResult {

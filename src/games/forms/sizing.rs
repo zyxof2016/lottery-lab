@@ -3,6 +3,8 @@ use crate::domain::{Form, Game, StructureKind};
 use anyhow::{Context, ensure};
 use serde::Serialize;
 
+pub mod budgets;
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SizingOptions {
@@ -71,9 +73,7 @@ fn layout(game: Game, play: &str, form: Form) -> anyhow::Result<(SizingOptions, 
 }
 
 pub fn prepare(game: Game, play: &str, form: Form, input: &str) -> anyhow::Result<Selection> {
-    use StructureKind::*;
-
-    let (options, mut specs) = layout(game, play, form)?;
+    let (options, specs) = layout(game, play, form)?;
     ensure!(
         input.len() <= 6 * specs.len(),
         "请为每个号码区填写有效个数。"
@@ -89,8 +89,25 @@ pub fn prepare(game: Game, play: &str, form: Form, input: &str) -> anyhow::Resul
         .collect::<anyhow::Result<Vec<_>>>()?;
     ensure!(sizes.len() == specs.len(), "请填写每个号码区或位置的个数。");
 
+    let (specs, ticket_count) = sized_specs(game, form, &options, specs, &sizes)?;
+    ensure!(
+        ticket_count <= MAX_RECOMMENDED_TICKETS as u128,
+        "会展开 {ticket_count} 注，超过单次推荐 {MAX_RECOMMENDED_TICKETS} 注的上限。请减少号码个数。"
+    );
+    Ok(selection(form, &options, specs, &sizes))
+}
+
+fn sized_specs(
+    game: Game,
+    form: Form,
+    options: &SizingOptions,
+    mut specs: Vec<ZoneSpec>,
+    sizes: &[(usize, usize)],
+) -> anyhow::Result<(Vec<ZoneSpec>, u128)> {
+    use StructureKind::*;
+
     let mut count = 1_u128;
-    for ((spec, zone), &(fixed, pool)) in specs.iter_mut().zip(&options.zones).zip(&sizes) {
+    for ((spec, zone), &(fixed, pool)) in specs.iter_mut().zip(&options.zones).zip(sizes) {
         ensure!(
             (zone.fixed_min..=zone.fixed_max).contains(&fixed),
             "{}胆码个数应为 {} 至 {}。",
@@ -137,7 +154,7 @@ pub fn prepare(game: Game, play: &str, form: Form, input: &str) -> anyhow::Resul
         let required = if game == Game::Qxc && form != Form::MultipleBack {
             &sizes[..6]
         } else {
-            &sizes
+            sizes
         };
         ensure!(
             required.iter().any(|&(_, pool)| pool > 1),
@@ -149,22 +166,27 @@ pub fn prepare(game: Game, play: &str, form: Form, input: &str) -> anyhow::Resul
             }
         );
     }
-    ensure!(
-        count <= MAX_RECOMMENDED_TICKETS as u128,
-        "会展开 {count} 注，超过单次推荐 {MAX_RECOMMENDED_TICKETS} 注的上限。请减少号码个数。"
-    );
+    Ok((specs, count))
+}
+
+fn selection(
+    form: Form,
+    options: &SizingOptions,
+    specs: Vec<ZoneSpec>,
+    sizes: &[(usize, usize)],
+) -> Selection {
     let key = sizes
         .iter()
         .map(|(fixed, pool)| format!("{fixed}x{pool}"))
         .collect::<Vec<_>>()
         .join("-");
-    Ok(Selection {
+    Selection {
         form,
         label: options.label,
         kind: options.kind,
         specs,
         key,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -172,7 +194,10 @@ mod tests {
     use super::*;
     use crate::{
         domain::Role,
-        games::{Request, forms::generate_sized},
+        games::{
+            Request,
+            forms::{SizingMode, generate_sized},
+        },
     };
     use std::collections::BTreeSet;
 
@@ -222,7 +247,7 @@ mod tests {
                     sample: 0,
                     history: &[],
                 };
-                let plan = generate_sized(&request, &selection)?;
+                let plan = generate_sized(&request, &selection, SizingMode::Custom)?;
                 assert_eq!(
                     (plan.tickets.len(), plan.cost),
                     (count, count as u64 * unit_cost),

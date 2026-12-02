@@ -351,6 +351,8 @@ pub struct Plan {
     pub version: String,
     pub tickets: Vec<Ticket>,
     pub cost: Money,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extra_budget: bool,
     pub reasons: Vec<String>,
     pub ticket_reasons: Vec<String>,
     pub trace: Trace,
@@ -523,6 +525,8 @@ pub struct PlanResult {
     pub role: Role,
     pub version: String,
     pub cost: Money,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extra_budget: bool,
     pub prize: Option<Money>,
     pub wins: usize,
     pub best_main: usize,
