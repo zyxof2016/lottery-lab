@@ -1,6 +1,6 @@
-use super::{Selection, SizingOptions, selection, size_zone};
+use super::Selection;
 use crate::{
-    domain::{Form, Plan, StructureKind},
+    domain::{Plan, StructureKind},
     games::forms::{Field, ZoneSpec},
 };
 use std::cmp::Reverse;
@@ -8,65 +8,6 @@ use std::cmp::Reverse;
 const MIN_HISTORY: usize = 10;
 const MIN_GAP: usize = 2;
 pub(in crate::games::forms) const REFERENCE_TICKETS: usize = 12;
-
-pub(super) fn shapes(
-    form: Form,
-    layout: &SizingOptions,
-    template: &[ZoneSpec],
-    tickets: usize,
-) -> Vec<Selection> {
-    let mut partial = vec![(vec![], tickets as u128)];
-    for (&spec, zone) in template.iter().zip(&layout.zones) {
-        let mut choices = Vec::new();
-        for fixed in zone.fixed_min..=zone.fixed_max {
-            for pool in zone.total_min.saturating_sub(fixed).max(1)..=zone.total_max - fixed {
-                let mut sized = spec;
-                let Ok(count) = size_zone(&mut sized, zone, layout.kind, fixed, pool) else {
-                    continue;
-                };
-                if count > tickets as u128 {
-                    break;
-                }
-                if count != 0 && (tickets as u128) % count == 0 {
-                    choices.push((sized, count));
-                }
-            }
-        }
-        partial = partial
-            .into_iter()
-            .flat_map(|(prefix, left)| {
-                choices
-                    .iter()
-                    .filter(move |(_, count)| left % count == 0)
-                    .map(move |&(spec, count)| {
-                        let mut specs = prefix.clone();
-                        specs.push(spec);
-                        (specs, left / count)
-                    })
-            })
-            .collect();
-    }
-    let mut shapes: Vec<_> = partial
-        .into_iter()
-        .filter(|(_, left)| *left == 1)
-        .map(|(specs, _)| {
-            let sizes = specs
-                .iter()
-                .map(|spec| (spec.fixed, spec.total - spec.fixed))
-                .collect::<Vec<_>>();
-            selection(form, layout, specs, &sizes)
-        })
-        .collect();
-    shapes.sort_by_key(|shape| {
-        shape
-            .specs
-            .iter()
-            .zip(template)
-            .map(|(candidate, original)| candidate.total.abs_diff(original.total))
-            .sum::<usize>()
-    });
-    shapes
-}
 
 pub(super) struct Decision<'a> {
     pub(super) selection: &'a Selection,

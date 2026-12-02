@@ -127,8 +127,7 @@ export function PlanPage({ game, overview, version, navigate, notice, onPurchase
   const forms = formOptions(overview, play)
   const form = forms.some(item => item.id === preferredForm) ? preferredForm : 'single'
   const custom = form !== 'single' && customMode
-  const adaptive = form.startsWith('dantuo') && !custom
-  const budgets = useRemote<BudgetOption[]>(adaptive ? '/api/archives/budgets?' + new URLSearchParams({ game, play, form }) : null)
+  const budgets = useRemote<BudgetOption[]>(form !== 'single' && !custom ? '/api/archives/budgets?' + new URLSearchParams({ game, play, form }) : null)
   const budget = budgets.data?.find(option => option.cost === preferredCost) || budgets.data?.find(option => option.isDefault)
   const query = new URLSearchParams({ game, play, form, count: String(form === 'single' ? count : 8), role })
   if (custom && selectedSizes) query.set('sizes', selectedSizes)

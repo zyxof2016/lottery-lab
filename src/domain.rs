@@ -353,6 +353,8 @@ pub struct Plan {
     pub cost: Money,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub extra_budget: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub budget_limits: Vec<Money>,
     pub reasons: Vec<String>,
     pub ticket_reasons: Vec<String>,
     pub trace: Trace,
@@ -374,6 +376,13 @@ pub enum Form {
 }
 
 impl Form {
+    pub fn is_multiple(self) -> bool {
+        matches!(
+            self,
+            Self::Multiple | Self::MultipleFront | Self::MultipleBack | Self::MultipleBoth
+        )
+    }
+
     pub fn is_dantuo(self) -> bool {
         matches!(
             self,

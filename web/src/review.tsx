@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Archive, BarChart3, Download, FlaskConical, Info, LockKeyhole } from 'lucide-react'
+import { Archive, BarChart3, ChevronDown, Download, FlaskConical, Info, LockKeyhole } from 'lucide-react'
 import { PageIntro, TicketRows, type Navigate } from './pages'
 import type { PlanPurchase } from './ledger-entry'
 import { DiagnosisPanel, PlanEvidence } from './plan-evidence'
@@ -8,6 +8,29 @@ import { Balls, BudgetSelect, dateLabel, Empty, formOptions, FormSelect, fullTim
 import type { ArchiveDetail, ArchiveRow, BudgetOption, Comparison, Draw, Form, Game, GameOverview, Plan, PlanResult, ReplayDetail, Role } from './types'
 
 type Props = { game: Game; overview?: GameOverview; version: string; navigate: Navigate }
+const archiveTypes = [
+  { label: '单式冻结', fits: (form: Form) => form === 'single' },
+  { label: '复式冻结', fits: (form: Form) => form.startsWith('multiple') },
+  { label: '胆拖冻结', fits: (form: Form) => form.startsWith('dantuo') },
+]
+
+function FrozenBudgetList({ plans, selectedCost, onChange }: {
+  plans: Plan[]; selectedCost: number; onChange: (cost: number) => void
+}) {
+  const [opened, setOpened] = useState(true)
+  return <details className="ranking archive-budgets" open={opened} onToggle={event => setOpened(event.currentTarget.open)}>
+    <summary>本期冻结预算 · {plans.length} 档 <ChevronDown size={15} /></summary>
+    <div className="table-wrap"><table aria-label="本期冻结预算">
+      <thead><tr><th scope="col">预算上限</th><th scope="col">实际成本 / 注数</th><th scope="col">原号码规格</th></tr></thead>
+      <tbody>{plans.map(plan => <tr key={plan.cost} className={plan.cost === selectedCost ? 'selected' : undefined}>
+        <td>{plan.budgetLimits?.length ? plan.budgetLimits.map(money).join(' / ') : '—'}</td>
+        <td><button type="button" className="text-button" aria-pressed={plan.cost === selectedCost}
+          onClick={() => onChange(plan.cost)}>{money(plan.cost)} · {plan.tickets.length} 注</button></td>
+        <td>{plan.structure?.zones.map(zone => zone.label + ' ' + zone.pool.length + ' 个').join(' · ')}</td>
+      </tr>)}</tbody>
+    </table></div>
+  </details>
+}
 
 function ReviewedTickets({ game, plan, result, winning }: { game: Game; plan: Plan; result?: PlanResult; winning?: Draw | null }) {
   const [limit, setLimit] = useState(20)
@@ -37,8 +60,8 @@ export function ArchivesPage({ game, overview, version, issue, search, navigate,
   const forms = capture?.plans.filter(item => item.play === play && item.role === 'primary' && !item.extraBudget)
     .map(item => item.structure ? { id: item.form, label: item.structure.label } : singleForm) || [singleForm]
   const form = forms.some(item => item.id === preferredForm) ? preferredForm : 'single'
-  const budgets = capture?.plans.filter(item => item.play === play && (item.form || 'single') === form && item.role === 'primary')
-    .map(item => ({ cost: item.cost, ticketCount: item.tickets.length, isDefault: !item.extraBudget })) || []
+  const frozenPlans = capture?.plans.filter(item => item.play === play && (item.form || 'single') === form && item.role === 'primary') || []
+  const budgets = frozenPlans.map(item => ({ cost: item.cost, ticketCount: item.tickets.length, isDefault: !item.extraBudget, budgetLimits: item.budgetLimits }))
   const budget = budgets.find(item => item.cost === preferredCost) || budgets.find(item => item.isDefault)
   const match = (item: { play: string; form: Form; role: Role; cost: number }) => item.play === play && (item.form || 'single') === form && item.role === role && item.cost === budget?.cost
   const plan = capture?.plans.find(match)
@@ -72,6 +95,17 @@ export function ArchivesPage({ game, overview, version, issue, search, navigate,
           <PanelHeading title={'第 ' + capture.issue.issue + ' 期'} meta={'冻结于 ' + fullTime(capture.frozenAt) + ' · 第 ' + capture.inputIssue + ' 期数据截止'}
             action={<button type="button" className="secondary" onClick={download}><Download size={16} />导出档案</button>} />
           <div className="archive-setting">
+            <div className="segmented" role="group" aria-label="冻结档案类型">{archiveTypes.map(type => {
+              const available = forms.filter(option => type.fits(option.id))
+              const target = available.find(option => option.id === 'multiple_both') || available[0]
+              if (!target) return null
+              const active = type.fits(form)
+              return <button type="button" key={type.label} className={active ? 'active' : ''} aria-pressed={active} onClick={() => {
+                if (!active) { setForm(target.id); setCost(undefined) }
+              }}>{type.label}</button>
+            })}</div>
+          </div>
+          <div className="archive-setting">
             <PlaySelect game={game} options={archivedPlays} value={play} onChange={value => { setPlay(value); setCost(undefined) }} />
             <FormSelect forms={forms} value={form} onChange={value => { setForm(value); setCost(undefined) }} />
             {form !== 'single' && budget && <BudgetSelect budgets={budgets} budget={budget} onChange={setCost} />}
@@ -79,13 +113,14 @@ export function ArchivesPage({ game, overview, version, issue, search, navigate,
             <Status type={!result ? (detail.draw ? 'excluded' : 'frozen') : result.prize != null ? 'settled' : 'prizes'} />
           </div>
           {form !== 'single' && preferredCost != null && preferredCost !== budget?.cost && <p className="hint">本期没有 {money(preferredCost)} 成本档，已显示默认档。</p>}
+          {form.startsWith('multiple') && budget && <FrozenBudgetList plans={frozenPlans} selectedCost={budget.cost} onChange={setCost} />}
           {detail.draw && <div className="archive-draw"><div><small>开奖号码 · 修订 {detail.draw.revision}</small><Balls game={game} ticket={detail.draw} /></div><a className="text-button" href={detail.draw.source} target="_blank" rel="noreferrer">官方公告 </a></div>}
           <div className="plan-summary">
             <span className="feature-icon"><LockKeyhole size={19} /></span><div><strong>{plan.name}</strong><span>{plan.reasons[0]}</span></div>
             <div className="plan-cost"><strong>{money(plan.cost)}</strong><span>模拟成本 · {plan.tickets.length} 注</span>
               {result && <><strong>{money(result.prize)}</strong><span>模拟奖金</span></>}</div>
           </div>
-          {plan.structure && <StructureSummary structure={plan.structure} game={game} />}
+          {plan.structure && <StructureSummary structure={plan.structure} game={game} winning={result ? detail.draw || undefined : undefined} />}
           <ReviewedTickets key={[selected, play, form, plan.cost, role].join('/')} game={game} plan={plan} result={result} winning={detail.draw} />
           <div className="panel-tail">
             <button type="button" className="secondary" onClick={() => onPurchase({

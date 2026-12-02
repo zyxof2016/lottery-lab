@@ -280,10 +280,10 @@ async fn preview(State(lab): State<Arc<Lab>>, Query(query): Query<PlanQuery>) ->
             "所选玩法不支持这个票型。".into(),
         ));
     }
-    if query.cost.is_some() && (query.sizes.is_some() || !form.is_dantuo()) {
+    if query.cost.is_some() && (query.sizes.is_some() || form == Form::Single) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "请选择自动胆拖成本或自定义号码个数。".into(),
+            "请选择自动留档成本或自定义号码个数。".into(),
         ));
     }
     let selection = query

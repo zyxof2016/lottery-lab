@@ -300,11 +300,11 @@ impl Lab {
                 games::forms::generate_sized(&request, selection, games::forms::SizingMode::Custom)
             }
             PreviewSizing::Budget(budget) => budget.resolve(&request)?.generate(&request),
-            PreviewSizing::Default if form.is_dantuo() => {
+            PreviewSizing::Default if form != Form::Single => {
                 let budget = budgets::list(game, play, form)?
                     .into_iter()
                     .find(|budget| budget.option.is_default)
-                    .context("缺少默认胆拖成本档")?;
+                    .context("缺少默认成本档")?;
                 budget.resolve(&request)?.generate(&request)
             }
             PreviewSizing::Default => games::forms::generate_form(&request, form),
@@ -802,6 +802,19 @@ mod tests {
         assert_eq!(custom.plan.tickets.len(), 20);
         assert_eq!(custom.plan.cost, 4000);
         let snapshot = lab.store()?.archive(game, &next.issue)?.unwrap();
+        let under_fifty: Vec<_> = snapshot
+            .archive
+            .capture
+            .plans
+            .iter()
+            .filter(|plan| plan.form == Form::MultipleBoth && plan.budget_limits.contains(&5000))
+            .collect();
+        assert_eq!(under_fifty.len(), Role::ALL.len());
+        assert!(
+            under_fifty
+                .iter()
+                .all(|plan| plan.cost == 4200 && plan.tickets.len() == 21)
+        );
         let tiers = budgets::list(game, game.default_play(), Form::DantuoBoth)?;
         let alternate = tiers
             .iter()

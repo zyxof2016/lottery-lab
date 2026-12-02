@@ -63,6 +63,7 @@ impl Request<'_> {
             version: format!("{}-{version}", self.game),
             cost: tickets.len() as u64 * if self.play == "add" { 300 } else { 200 },
             extra_budget: false,
+            budget_limits: vec![],
             tickets,
             reasons,
             ticket_reasons,

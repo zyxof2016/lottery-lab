@@ -105,29 +105,25 @@ fn sized_specs(
     mut specs: Vec<ZoneSpec>,
     sizes: &[(usize, usize)],
 ) -> anyhow::Result<(Vec<ZoneSpec>, u128)> {
-    use StructureKind::*;
-
     let mut count = 1_u128;
     for ((spec, zone), &(fixed, pool)) in specs.iter_mut().zip(&options.zones).zip(sizes) {
         count *= size_zone(spec, zone, options.kind, fixed, pool)?;
     }
 
-    if options.kind == Positions {
-        let required = if game == Game::Qxc && form != Form::MultipleBack {
-            &sizes[..6]
+    ensure!(
+        has_multiple_position(
+            game,
+            form,
+            options.kind,
+            sizes.iter().map(|&(_, pool)| pool)
+        ),
+        "{}至少有一个位置要选 2 个或更多号码。",
+        if game == Game::Qxc && form != Form::MultipleBack {
+            "前六位"
         } else {
-            sizes
-        };
-        ensure!(
-            required.iter().any(|&(_, pool)| pool > 1),
-            "{}至少有一个位置要选 2 个或更多号码。",
-            if required.len() == 6 {
-                "前六位"
-            } else {
-                "定位复式"
-            }
-        );
-    }
+            "定位复式"
+        }
+    );
     Ok((specs, count))
 }
 
@@ -175,6 +171,90 @@ fn size_zone(
         Group3 => manual::combinations(pool, spec.take) * 2,
         Sets | Group6 => manual::combinations(pool, spec.take),
     })
+}
+
+fn has_multiple_position(
+    game: Game,
+    form: Form,
+    kind: StructureKind,
+    mut pools: impl Iterator<Item = usize>,
+) -> bool {
+    if kind != StructureKind::Positions {
+        return true;
+    }
+    if game == Game::Qxc && form != Form::MultipleBack {
+        pools.take(6).any(|pool| pool > 1)
+    } else {
+        pools.any(|pool| pool > 1)
+    }
+}
+
+fn exact_shapes(
+    game: Game,
+    form: Form,
+    layout: &SizingOptions,
+    template: &[ZoneSpec],
+    tickets: usize,
+) -> Vec<Selection> {
+    let mut partial = vec![(vec![], tickets as u128)];
+    for (&spec, zone) in template.iter().zip(&layout.zones) {
+        let mut choices = Vec::new();
+        for fixed in zone.fixed_min..=zone.fixed_max {
+            for pool in zone.total_min.saturating_sub(fixed).max(1)..=zone.total_max - fixed {
+                let mut sized = spec;
+                let Ok(count) = size_zone(&mut sized, zone, layout.kind, fixed, pool) else {
+                    continue;
+                };
+                if count > tickets as u128 {
+                    break;
+                }
+                if count != 0 && (tickets as u128) % count == 0 {
+                    choices.push((sized, count));
+                }
+            }
+        }
+        partial = partial
+            .into_iter()
+            .flat_map(|(prefix, left)| {
+                choices
+                    .iter()
+                    .filter(move |(_, count)| left % count == 0)
+                    .map(move |&(spec, count)| {
+                        let mut specs = prefix.clone();
+                        specs.push(spec);
+                        (specs, left / count)
+                    })
+            })
+            .collect();
+    }
+    let mut shapes: Vec<_> = partial
+        .into_iter()
+        .filter(|(specs, left)| {
+            *left == 1
+                && has_multiple_position(
+                    game,
+                    form,
+                    layout.kind,
+                    specs.iter().map(|spec| spec.total),
+                )
+        })
+        .map(|(specs, _)| {
+            let sizes = specs
+                .iter()
+                .map(|spec| (spec.fixed, spec.total - spec.fixed))
+                .collect::<Vec<_>>();
+            selection(form, layout, specs, &sizes)
+        })
+        .collect();
+    shapes.sort_by_key(|shape| {
+        shape
+            .specs
+            .iter()
+            .zip(template)
+            .map(|(candidate, original)| candidate.total.abs_diff(original.total))
+            .sum::<usize>()
+    });
+    shapes
 }
 
 fn selection(
