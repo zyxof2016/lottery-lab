@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { AlertCircle, CalendarClock, CheckCircle2, FolderOpen, LoaderCircle } from 'lucide-react'
-import type { Draw, DrawNumbers, Form, FormOption, Game, GameOverview, Play, Role, Ticket, TicketStructure } from './types'
+import type { BudgetOption, Draw, DrawNumbers, Form, FormOption, Game, GameOverview, Play, Role, Ticket, TicketStructure } from './types'
 
 export type TrendZone = 'main' | 'extra' | 'special' | 'p0' | 'p1' | 'p2' | 'p3' | 'p4' | 'p5'
 
@@ -197,6 +197,14 @@ export function FormSelect({ forms, value, onChange }: { forms: FormOption[]; va
   </select></label>
 }
 
+export function BudgetSelect({ budgets, budget, onChange }: {
+  budgets: BudgetOption[]; budget: BudgetOption; onChange: (cost: number) => void
+}) {
+  return <label><span>每期成本</span><select aria-label="每期成本" value={budget.cost} onChange={event => onChange(Number(event.target.value))}>
+    {budgets.map(item => <option key={item.cost} value={item.cost}>{money(item.cost)} · {item.ticketCount} 注{item.isDefault ? '（默认）' : ''}</option>)}
+  </select></label>
+}
+
 export function StructureSummary({ structure, game, winning }: { structure: TicketStructure; game: Game; winning?: DrawNumbers }) {
   return <section className="ticket-structure" aria-label="票型号码">
     <h3>{structure.label}</h3>
@@ -216,10 +224,10 @@ export function StructureSummary({ structure, game, winning }: { structure: Tick
         return <div className="structure-zone" key={zone.label}>
         <strong>{zone.label}</strong>
         {!!zone.fixed.length && <div className="structure-line">
-          <span>胆码</span><div className="structure-numbers bankers">{markers.slice(0, zone.fixed.length)}</div>
+          <span>胆码 {zone.fixed.length} 个</span><div className="structure-numbers bankers">{markers.slice(0, zone.fixed.length)}</div>
         </div>}
         <div className="structure-line">
-          {structure.kind !== 'positions' && <span>{zone.fixed.length ? '拖码' : '号码'}</span>}
+          {structure.kind !== 'positions' && <span>{zone.fixed.length ? '拖码 ' + zone.pool.length + ' 个' : '号码'}</span>}
           <div className="structure-numbers">{markers.slice(zone.fixed.length)}</div>
         </div>
         {!!zone.fixed.length && zone.take > 0 && <small>每注从拖码中取 {zone.take} 个</small>}

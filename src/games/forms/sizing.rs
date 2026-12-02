@@ -3,6 +3,7 @@ use crate::domain::{Form, Game, StructureKind};
 use anyhow::{Context, ensure};
 use serde::Serialize;
 
+pub(super) mod adaptive;
 pub mod budgets;
 
 #[derive(Serialize)]
@@ -108,46 +109,7 @@ fn sized_specs(
 
     let mut count = 1_u128;
     for ((spec, zone), &(fixed, pool)) in specs.iter_mut().zip(&options.zones).zip(sizes) {
-        ensure!(
-            (zone.fixed_min..=zone.fixed_max).contains(&fixed),
-            "{}胆码个数应为 {} 至 {}。",
-            zone.label,
-            zone.fixed_min,
-            zone.fixed_max
-        );
-        let repeated = options.kind == Group3 && fixed == 2;
-        let minimum = zone.total_min.saturating_sub(fixed).max(1);
-        let maximum = zone.total_max.min(zone.range + usize::from(repeated)) - fixed;
-        ensure!(
-            (minimum..=maximum).contains(&pool),
-            "{}{}个数应为 {minimum} 至 {maximum}。",
-            zone.label,
-            if fixed == 0 { "号码" } else { "拖码" }
-        );
-
-        spec.fixed = fixed;
-        spec.total = fixed + pool;
-        spec.take = if repeated {
-            1
-        } else {
-            zone.width.saturating_sub(fixed)
-        };
-
-        let combinations = match options.kind {
-            Positions => pool as u128,
-            OrderedDantuo => {
-                let total = spec.total as u128;
-                if fixed == 1 {
-                    total.pow(3) - (total - 1).pow(3)
-                } else {
-                    6 * (total - 1)
-                }
-            }
-            Group3 if repeated => pool as u128,
-            Group3 => manual::combinations(pool, spec.take) * 2,
-            Sets | Group6 => manual::combinations(pool, spec.take),
-        };
-        count *= combinations;
+        count *= size_zone(spec, zone, options.kind, fixed, pool)?;
     }
 
     if options.kind == Positions {
@@ -167,6 +129,52 @@ fn sized_specs(
         );
     }
     Ok((specs, count))
+}
+
+fn size_zone(
+    spec: &mut ZoneSpec,
+    zone: &ZoneOptions,
+    kind: StructureKind,
+    fixed: usize,
+    pool: usize,
+) -> anyhow::Result<u128> {
+    use StructureKind::*;
+
+    ensure!(
+        (zone.fixed_min..=zone.fixed_max).contains(&fixed),
+        "{}胆码个数应为 {} 至 {}。",
+        zone.label,
+        zone.fixed_min,
+        zone.fixed_max
+    );
+    let repeated = kind == Group3 && fixed == 2;
+    let minimum = zone.total_min.saturating_sub(fixed).max(1);
+    let maximum = zone.total_max.min(zone.range + usize::from(repeated)) - fixed;
+    ensure!(
+        (minimum..=maximum).contains(&pool),
+        "{}{}个数应为 {minimum} 至 {maximum}。",
+        zone.label,
+        if fixed == 0 { "号码" } else { "拖码" }
+    );
+
+    spec.fixed = fixed;
+    spec.total = fixed + pool;
+    spec.take = if repeated {
+        1
+    } else {
+        zone.width.saturating_sub(fixed)
+    };
+    Ok(match kind {
+        Positions => pool as u128,
+        OrderedDantuo if fixed == 1 => {
+            let total = spec.total as u128;
+            total.pow(3) - (total - 1).pow(3)
+        }
+        OrderedDantuo => 6 * (spec.total as u128 - 1),
+        Group3 if repeated => pool as u128,
+        Group3 => manual::combinations(pool, spec.take) * 2,
+        Sets | Group6 => manual::combinations(pool, spec.take),
+    })
 }
 
 fn selection(

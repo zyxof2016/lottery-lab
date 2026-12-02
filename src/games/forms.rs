@@ -246,7 +246,7 @@ pub fn generate_form(request: &Request<'_>, form: Form) -> anyhow::Result<Plan> 
 pub fn generate_sized(
     request: &Request<'_>,
     selection: &sizing::Selection,
-    mode: SizingMode,
+    mode: SizingMode<'_>,
 ) -> anyhow::Result<Plan> {
     generate_structured(
         request,
@@ -258,10 +258,14 @@ pub fn generate_sized(
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum SizingMode {
+#[derive(Clone, Copy)]
+pub enum SizingMode<'a> {
     Custom,
     Budget,
+    Adaptive {
+        reasons: &'a [String],
+        extra_budget: bool,
+    },
 }
 
 fn generate_structured(
@@ -270,10 +274,13 @@ fn generate_structured(
     label: &'static str,
     kind: StructureKind,
     specs: Vec<ZoneSpec>,
-    sizing: Option<(&str, SizingMode)>,
+    sizing: Option<(&str, SizingMode<'_>)>,
 ) -> anyhow::Result<Plan> {
+    use sizing::adaptive;
+
+    let automatic = matches!(sizing, Some((_, SizingMode::Adaptive { .. })));
     let mut plan = generate(&Request {
-        count: 12,
+        count: adaptive::REFERENCE_TICKETS,
         ..*request
     })?;
     let mut rng = request.rng(form.code());
@@ -291,6 +298,27 @@ fn generate_structured(
             };
 
             if request.role != Role::Baseline {
+                if automatic && spec.fixed > 0 {
+                    for (number, count) in adaptive::rank(&plan, &spec, kind)
+                        .into_iter()
+                        .take(adaptive::distinct_bankers(&spec, kind))
+                    {
+                        let source = if plan.trace.main_ranks.is_empty() {
+                            let target = if kind == StructureKind::Group3 && spec.fixed == 2 {
+                                "重号"
+                            } else {
+                                "号码"
+                            };
+                            format!("按胆码频次排序，{count} 注策略参考票包含该{target}")
+                        } else {
+                            format!(
+                                "按胆码频次排序，近 {} 期出现 {count} 次",
+                                plan.trace.sample_size.unwrap_or_default()
+                            )
+                        };
+                        add(number, &source);
+                    }
+                }
                 if matches!(spec.field, Field::Main) {
                     for row in &plan.trace.main_ranks {
                         add(
@@ -373,24 +401,39 @@ fn generate_structured(
         each / 100
     )];
     if let Some((_, mode)) = sizing {
-        reasons.push(match mode {
-            SizingMode::Custom => "按你指定的胆码、拖码或各位置的号码个数生成。".into(),
-            SizingMode::Budget => "按此成本档的号码个数组票，三套策略采用相同规格。".into(),
-        });
+        match mode {
+            SizingMode::Custom => {
+                reasons.push("按你指定的胆码、拖码或各位置的号码个数生成。".into())
+            }
+            SizingMode::Budget => {
+                reasons.push("按此成本档的号码个数组票，三套策略采用相同规格。".into())
+            }
+            SizingMode::Adaptive {
+                reasons: decision, ..
+            } => reasons.extend_from_slice(decision),
+        }
     }
     if request.role == Role::Baseline {
         plan.name = "同票型随机对照".into();
         reasons.push("在各号码区或数字位置内均匀选取号码，使用相同票型和注数。".into());
     } else {
-        reasons.push(format!(
-            "先按「{}」生成 12 注作为选号参考，再按原候选顺序取各区号码。",
-            plan.name
-        ));
+        reasons.push(if automatic {
+            format!("先按「{}」生成 12 注作为选号参考。", plan.name)
+        } else {
+            format!(
+                "先按「{}」生成 12 注作为选号参考，再按原候选顺序取各区号码。",
+                plan.name
+            )
+        });
         if sizing.is_some() {
             reasons.push("策略候选数量不足时，按期次固定的顺序补足号码。".into());
         }
         if structure.zones.iter().any(|zone| !zone.fixed.is_empty()) {
-            reasons.push("按选号顺序取胆码和拖码。每注均保留胆码，拖码按玩法组成其余号码。".into());
+            reasons.push(if automatic {
+                "优先用本策略排名靠前的号码做胆码，拖码按原策略组票顺序补足。".into()
+            } else {
+                "按选号顺序取胆码和拖码。每注均保留胆码，拖码按玩法组成其余号码。".into()
+            });
         }
     }
     let ticket_reason = match kind {
@@ -406,7 +449,17 @@ fn generate_structured(
 
     plan.form = form;
     plan.structure = Some(structure);
-    plan.extra_budget = sizing.is_some_and(|(_, mode)| mode == SizingMode::Budget);
+    plan.extra_budget = matches!(
+        sizing,
+        Some((
+            _,
+            SizingMode::Budget
+                | SizingMode::Adaptive {
+                    extra_budget: true,
+                    ..
+                }
+        ))
+    );
     plan.version = match sizing {
         Some((key, SizingMode::Custom)) => {
             format!("{}-{}-custom-{key}-v1", plan.version, form.code())
@@ -414,14 +467,32 @@ fn generate_structured(
         Some((key, SizingMode::Budget)) => {
             format!("{}-{}-budget-{key}-v1", plan.version, form.code())
         }
+        Some((_, SizingMode::Adaptive { .. })) => {
+            format!("{}-{}-adaptive-v1", plan.version, form.code())
+        }
         None => format!("{}-{}-v1", plan.version, form.code()),
     };
     plan.tickets = tickets;
     plan.cost = count as u64 * each;
     plan.reasons = reasons;
     plan.ticket_reasons = vec![ticket_reason.into(); count];
+    let mut order = selection_order(request.game, request.role, Some(ticket_reason));
+    if automatic {
+        if request.role != Role::Baseline {
+            order[0] = if request.game == Game::Ssq {
+                "红球按频次排名取胆码和拖码，同频次顺序由期次种子确定。蓝球按参考票的入选次序取号。"
+                    .into()
+            } else {
+                "取本策略参考票中频次靠前的号码做胆码。同频按首次出现次序，再按号码升序。拖码沿用参考票入选次序。".into()
+            };
+        }
+        order.insert(
+            0,
+            "在相同注数下，比较主策略的胆码分界，定下各区的胆码和拖码个数。".into(),
+        );
+    }
     plan.trace = Trace {
-        selection_order: selection_order(request.game, request.role, Some(ticket_reason)),
+        selection_order: order,
         sample_size: plan.trace.sample_size,
         pool_evidence,
         ..Trace::default()

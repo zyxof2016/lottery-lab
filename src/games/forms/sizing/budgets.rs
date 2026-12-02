@@ -1,9 +1,10 @@
-use super::{Selection, layout, selection, sized_specs};
+use super::{Selection, adaptive, layout, selection, sized_specs};
 use crate::{
-    domain::{Form, Game, Money, Plan},
+    domain::{Form, Game, Money, Plan, Role},
     games::{
         ARCHIVE_TICKETS, Request,
         forms::{self, SizingMode},
+        generate,
     },
 };
 use serde::Serialize;
@@ -23,17 +24,53 @@ pub struct Budget {
     form: Form,
     pub option: BudgetOption,
     selection: Option<Selection>,
+    adaptive: Vec<Selection>,
 }
 
 impl Budget {
+    pub fn resolve(&self, request: &Request<'_>) -> anyhow::Result<ResolvedBudget<'_>> {
+        let decision = if self.adaptive.is_empty() {
+            None
+        } else {
+            let primary = generate(&Request {
+                count: adaptive::REFERENCE_TICKETS,
+                role: Role::Primary,
+                sample: 0,
+                ..*request
+            })?;
+            adaptive::choose(&self.adaptive, &primary, request.history.len())
+        };
+        Ok(ResolvedBudget {
+            budget: self,
+            decision,
+        })
+    }
+}
+
+pub struct ResolvedBudget<'a> {
+    budget: &'a Budget,
+    decision: Option<adaptive::Decision<'a>>,
+}
+
+impl ResolvedBudget<'_> {
     pub fn generate(&self, request: &Request<'_>) -> anyhow::Result<Plan> {
-        let plan = if let Some(selection) = &self.selection {
+        let budget = self.budget;
+        let plan = if let Some(decision) = &self.decision {
+            forms::generate_sized(
+                request,
+                decision.selection,
+                SizingMode::Adaptive {
+                    reasons: &decision.reasons,
+                    extra_budget: !budget.option.is_default,
+                },
+            )?
+        } else if let Some(selection) = &budget.selection {
             forms::generate_sized(request, selection, SizingMode::Budget)?
         } else {
-            forms::generate_form(request, self.form)?
+            forms::generate_form(request, budget.form)?
         };
         anyhow::ensure!(
-            plan.cost == self.option.cost && plan.tickets.len() == self.option.ticket_count,
+            plan.cost == budget.option.cost && plan.tickets.len() == budget.option.ticket_count,
             "自动留档成本与展开注数不符"
         );
         Ok(plan)
@@ -50,6 +87,7 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
                 is_default: selection.is_none(),
             },
             selection,
+            adaptive: vec![],
         };
     if form == Form::Single {
         let schema = forms::manual::schema(game, play, form)?;
@@ -120,13 +158,20 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
         budgets.push(make_budget(count, chosen, options.unit_cost));
     }
     budgets.sort_by_key(|budget| budget.option.cost);
+    if form.is_dantuo() {
+        for budget in &mut budgets {
+            budget.adaptive =
+                adaptive::shapes(form, &options, &template, budget.option.ticket_count);
+            anyhow::ensure!(!budget.adaptive.is_empty(), "胆拖成本档没有合法的号码规格");
+        }
+    }
     Ok(budgets)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::Role;
+    use crate::domain::{Draw, Role};
 
     #[test]
     fn supported_compound_and_banker_forms_cover_distinct_costs() -> anyhow::Result<()> {
@@ -154,7 +199,7 @@ mod tests {
                     for budget in budgets {
                         assert!(budget.option.ticket_count <= MAX_ARCHIVE_TICKETS);
                         for role in Role::ALL {
-                            let plan = budget.generate(&Request {
+                            let request = Request {
                                 game,
                                 issue: "2026139",
                                 play: &play,
@@ -162,9 +207,89 @@ mod tests {
                                 role,
                                 sample: 0,
                                 history: &[],
-                            })?;
+                            };
+                            let plan = budget.resolve(&request)?.generate(&request)?;
                             assert_eq!(plan.extra_budget, !budget.option.is_default);
                         }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn draw_history_changes_bankers_at_the_same_cost_for_all_strategies() -> anyhow::Result<()> {
+        let game = Game::Ssq;
+        let play = game.default_play();
+        let budget = list(game, play, Form::DantuoBoth)?
+            .into_iter()
+            .find(|budget| budget.option.is_default)
+            .unwrap();
+        let history = |concentrated| -> Vec<Draw> {
+            (1..=10)
+                .map(|index| Draw {
+                    game,
+                    issue: game.issue_for(2026, index),
+                    date: "2026-01-01".parse().unwrap(),
+                    main: vec![
+                        1,
+                        2,
+                        3,
+                        4,
+                        5,
+                        if concentrated { 5 + index as u8 } else { 6 },
+                    ],
+                    extra: vec![1],
+                    special: None,
+                    prizes: BTreeMap::new(),
+                    source: "fixture".into(),
+                    pool: None,
+                })
+                .collect()
+        };
+        let mut previous_version = None;
+        for (concentrated, fixed_count) in [(false, 3), (true, 5)] {
+            let history = history(concentrated);
+            let request = Request {
+                game,
+                play,
+                issue: "2026011",
+                count: ARCHIVE_TICKETS,
+                role: Role::Primary,
+                sample: 0,
+                history: &history,
+            };
+            let resolved = budget.resolve(&request)?;
+            let mut sizes = None;
+            for (role, sample) in [
+                (Role::Primary, 0),
+                (Role::Challenger, 0),
+                (Role::Baseline, 0),
+                (Role::Baseline, 15),
+            ] {
+                let plan = resolved.generate(&Request {
+                    role,
+                    sample,
+                    ..request
+                })?;
+                assert_eq!(plan.cost, 1600);
+                assert_eq!(plan.tickets.len(), 8);
+                assert!(!plan.extra_budget);
+                let zones = plan.structure.unwrap().zones;
+                assert_eq!(zones[0].fixed.len(), fixed_count);
+                let shape = zones
+                    .iter()
+                    .map(|zone| (zone.fixed.len(), zone.pool.len()))
+                    .collect::<Vec<_>>();
+                assert_eq!(&shape, sizes.get_or_insert_with(|| shape.clone()));
+                if role == Role::Primary {
+                    assert_eq!(
+                        &plan.version,
+                        previous_version.get_or_insert_with(|| plan.version.clone())
+                    );
+                    if concentrated {
+                        assert_eq!(zones[0].fixed, vec![1, 2, 3, 4, 5]);
                     }
                 }
             }

@@ -25,7 +25,7 @@ use games::forms::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use service::{Lab, ReviewScope};
+use service::{Lab, PreviewSizing, ReviewScope};
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf, sync::Arc};
 use tower_http::services::ServeDir;
 
@@ -101,6 +101,7 @@ struct PlanQuery {
     count: Option<usize>,
     role: Option<Role>,
     sizes: Option<String>,
+    cost: Option<Money>,
 }
 
 #[derive(Deserialize)]
@@ -279,19 +280,34 @@ async fn preview(State(lab): State<Arc<Lab>>, Query(query): Query<PlanQuery>) ->
             "所选玩法不支持这个票型。".into(),
         ));
     }
+    if query.cost.is_some() && (query.sizes.is_some() || !form.is_dantuo()) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "请选择自动胆拖成本或自定义号码个数。".into(),
+        ));
+    }
     let selection = query
         .sizes
         .as_deref()
         .map(|sizes| sizing::prepare(query.game, play, form, sizes))
         .transpose()
         .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
+    let budget = query
+        .cost
+        .map(|cost| replay_budget(query.game, play, form, Some(cost)))
+        .transpose()?;
+    let sizing = match (&selection, &budget) {
+        (Some(selection), _) => PreviewSizing::Custom(selection),
+        (_, Some(budget)) => PreviewSizing::Budget(budget),
+        _ => PreviewSizing::Default,
+    };
     let mut result = lab.preview(
         query.game,
         play,
         form,
         count,
         query.role.unwrap_or(Role::Primary),
-        selection.as_ref(),
+        sizing,
     )?;
     if let Some(row) = &mut result
         && row.plan.trace.selection_order.is_empty()

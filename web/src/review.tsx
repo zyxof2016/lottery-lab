@@ -4,18 +4,10 @@ import { PageIntro, TicketRows, type Navigate } from './pages'
 import type { PlanPurchase } from './ledger-entry'
 import { DiagnosisPanel, PlanEvidence } from './plan-evidence'
 import { ReplayValidationPanel } from './replay-validation'
-import { Balls, dateLabel, Empty, formOptions, FormSelect, fullTime, games, money, PanelHeading, PlaySelect, roleLabels, roles, singleForm, Status, StructureSummary, useRemote } from './shared'
+import { Balls, BudgetSelect, dateLabel, Empty, formOptions, FormSelect, fullTime, games, money, PanelHeading, PlaySelect, roleLabels, roles, singleForm, Status, StructureSummary, useRemote } from './shared'
 import type { ArchiveDetail, ArchiveRow, BudgetOption, Comparison, Draw, Form, Game, GameOverview, Plan, PlanResult, ReplayDetail, Role } from './types'
 
 type Props = { game: Game; overview?: GameOverview; version: string; navigate: Navigate }
-
-function BudgetSelect({ budgets, budget, onChange }: {
-  budgets: BudgetOption[]; budget: BudgetOption; onChange: (cost: number) => void
-}) {
-  return <label><span>每期成本</span><select aria-label="每期成本" value={budget.cost} onChange={event => onChange(Number(event.target.value))}>
-    {budgets.map(item => <option key={item.cost} value={item.cost}>{money(item.cost)} · {item.ticketCount} 注{item.isDefault ? '（默认）' : ''}</option>)}
-  </select></label>
-}
 
 function ReviewedTickets({ game, plan, result, winning }: { game: Game; plan: Plan; result?: PlanResult; winning?: Draw | null }) {
   const [limit, setLimit] = useState(20)
@@ -35,7 +27,7 @@ export function ArchivesPage({ game, overview, version, issue, search, navigate,
   const record = useRemote<ArchiveDetail>(selected ? '/api/archives/' + game + '/' + selected : null, version)
   const params = new URLSearchParams(search)
   const [preferredPlay, setPlay] = useState(params.get('play') || games[game].defaultPlay)
-  const [role, setRole] = useState<Role>('primary')
+  const [role, setRole] = useState<Role>(roles.find(value => value === params.get('role')) || 'primary')
   const [preferredForm, setForm] = useState((params.get('form') || 'single') as Form)
   const [preferredCost, setCost] = useState(Number(params.get('cost')) || undefined)
   const detail = record.data

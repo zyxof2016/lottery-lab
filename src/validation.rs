@@ -1,6 +1,6 @@
 use crate::{
     domain::{Draw, PlanResult, Role},
-    games::{self, Request, forms::sizing::budgets::Budget},
+    games::{self, Request, forms::sizing::budgets::ResolvedBudget},
 };
 use serde::Serialize;
 
@@ -8,7 +8,7 @@ const RANDOM_RUNS: u8 = 16;
 
 pub fn observe(
     request: &Request<'_>,
-    budget: &Budget,
+    budget: &ResolvedBudget<'_>,
     draw: &Draw,
     results: &[PlanResult; 3],
 ) -> anyhow::Result<ReplayPoint> {

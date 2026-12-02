@@ -374,6 +374,13 @@ pub enum Form {
 }
 
 impl Form {
+    pub fn is_dantuo(self) -> bool {
+        matches!(
+            self,
+            Self::Dantuo | Self::DantuoFront | Self::DantuoBack | Self::DantuoBoth
+        )
+    }
+
     pub fn code(self) -> &'static str {
         match self {
             Self::Single => "single",

@@ -7,10 +7,10 @@ import type { PlanPurchase } from './ledger-entry'
 import { PlanSizing } from './plan-sizing'
 import { ExpandedSelection, PlanEvidence, TicketCheck } from './plan-evidence'
 import {
-  Balls, dateLabel, Empty, formatDate, frequencies, fullTime, formOptions, FormSelect, GameMark, games, GameTabs,
+  Balls, BudgetSelect, dateLabel, Empty, formatDate, frequencies, fullTime, formOptions, FormSelect, GameMark, games, GameTabs,
   money, pad, PanelHeading, PlaySelect, roleLabels, roles, Status, StructureSummary, timeLabel, uniqueCount, useRemote,
 } from './shared'
-import type { Draw, Form, Game, GameOverview, Overview, Page, Plan, PlanResult, Preview, Role } from './types'
+import type { BudgetOption, Draw, Form, Game, GameOverview, Overview, Page, Plan, PlanResult, Preview, Role } from './types'
 
 export type Navigate = (page: Page, game?: Game, issue?: string) => void
 type Common = { game: Game; version: string; navigate: Navigate }
@@ -123,11 +123,16 @@ export function PlanPage({ game, overview, version, navigate, notice, onPurchase
   const [preferredForm, setForm] = useState<Form>('single')
   const [customMode, setCustomMode] = useState(false)
   const [selectedSizes, setSelectedSizes] = useState<string>()
+  const [preferredCost, setCost] = useState<number>()
   const forms = formOptions(overview, play)
   const form = forms.some(item => item.id === preferredForm) ? preferredForm : 'single'
   const custom = form !== 'single' && customMode
+  const adaptive = form.startsWith('dantuo') && !custom
+  const budgets = useRemote<BudgetOption[]>(adaptive ? '/api/archives/budgets?' + new URLSearchParams({ game, play, form }) : null)
+  const budget = budgets.data?.find(option => option.cost === preferredCost) || budgets.data?.find(option => option.isDefault)
   const query = new URLSearchParams({ game, play, form, count: String(form === 'single' ? count : 8), role })
   if (custom && selectedSizes) query.set('sizes', selectedSizes)
+  if (budget && !budget.isDefault) query.set('cost', String(budget.cost))
   const resource = useRemote<Preview | null>(custom && !selectedSizes ? null : '/api/preview?' + query, version)
   const preview = resource.data
   const plan = preview?.plan
@@ -158,14 +163,16 @@ export function PlanPage({ game, overview, version, navigate, notice, onPurchase
     <div className="panel control-strip plan-controls">
       <PlaySelect game={game} options={overview?.plays} value={play} onChange={value => {
         setPlay(value)
+        setCost(undefined)
         if (game !== 'dlt') setSelectedSizes(undefined)
       }} />
-      <FormSelect forms={forms} value={form} onChange={value => { setForm(value); setSelectedSizes(undefined) }} />
+      <FormSelect forms={forms} value={form} onChange={value => { setForm(value); setCost(undefined); setSelectedSizes(undefined) }} />
       {form === "single" && <div><span>注数</span><div className="segmented" aria-label="选择注数">{[4, 8, 12].map(n => <button type="button" key={n} onClick={() => setCount(n)} className={n === count ? 'active' : ''} aria-pressed={n === count}>{n} 注</button>)}</div></div>}
       {form !== 'single' && <div><span>号码个数</span><div className="segmented" aria-label="号码个数">
-        <button type="button" className={custom ? '' : 'active'} aria-pressed={!custom} onClick={() => { setCustomMode(false); setSelectedSizes(undefined) }}>默认</button>
+        <button type="button" className={custom ? '' : 'active'} aria-pressed={!custom} onClick={() => { setCustomMode(false); setSelectedSizes(undefined) }}>{form.startsWith('dantuo') ? '自动' : '默认'}</button>
         <button type="button" className={custom ? 'active' : ''} aria-pressed={custom} onClick={() => setCustomMode(true)}>自定义</button>
       </div></div>}
+      {budget && budgets.data && <BudgetSelect budgets={budgets.data} budget={budget} onChange={setCost} />}
       <label><span>策略</span><select value={role} aria-label="策略" onChange={event => setRole(event.target.value as Role)}>{roles.map(item => <option value={item} key={item}>{roleLabels[item]}</option>)}</select></label>
     </div>
     {custom && <PlanSizing key={(game === 'dlt' ? game : play) + '/' + form} game={game} play={play} form={form} generating={resource.loading}
@@ -183,15 +190,16 @@ export function PlanPage({ game, overview, version, navigate, notice, onPurchase
         <div className="panel-tail ledger-row-actions">
           <button type="button" className="ledger-primary" onClick={() => onPurchase({ plan, issue: preview.issue, playLabel })}><WalletCards size={16} />记为已购</button>
           <button type="button" className="secondary" onClick={copy}><Clipboard size={16} />复制票组</button>
-          {preview.frozen && <button type="button" className="text-button" onClick={() => navigate('archives', game, preview.issue.issue)}>查看冻结档案</button>}
+          {preview.frozen && <button type="button" className="text-button" onClick={() => navigate('archives', game,
+            preview.issue.issue + '?' + new URLSearchParams({ play: plan.play, form: plan.form, cost: String(plan.cost), role: plan.role }))}>查看冻结档案</button>}
         </div>
       </section>
       <div className="detail-aside">
         <PlanEvidence game={game} plan={plan} inputIssue={preview.inputIssue} />
         <section className="panel info-panel archive-help">
           <PanelHeading title="自动留档" action={<span className="feature-icon neutral"><LockKeyhole size={18} /></span>} />
-          <p>{custom ? '自动留档采用默认个数。按这份自定义方案购票后，可通过「记为已购」将票组存入购彩账本。' :
-            '计划在 ' + fullTime(preview.issue.freezeAt) + ' 冻结各玩法和票型的主策略、实验策略和随机对照。单式每组 8 注，其余票型按实际展开结算。'}</p>
+          <p>{custom ? '按这份自定义方案购票后，可通过「记为已购」将票组存入购彩账本。' :
+            '计划在 ' + fullTime(preview.issue.freezeAt) + ' 冻结各成本档的主策略、实验策略和随机对照。单式每组 8 注，其余票型按实际展开结算。'}</p>
           <button type="button" className="text-button" onClick={() => navigate('archives', game)}>浏览留档记录</button>
         </section>
       </div>

@@ -2,7 +2,10 @@ use crate::{
     domain::{Capture, Draw, Form, Game, Issue, Money, Plan, PlanResult, Role, digest},
     games::{
         self, ARCHIVE_TICKETS, Request,
-        forms::sizing::budgets::{self, Budget},
+        forms::sizing::{
+            Selection,
+            budgets::{self, Budget, ResolvedBudget},
+        },
     },
     official::Official,
     store::{RecordedDraw, Store},
@@ -17,6 +20,9 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
+
+const PLAN_HISTORY: usize = 90;
+const MIN_REPLAY_HISTORY: usize = 10;
 
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -250,20 +256,27 @@ impl Lab {
         form: Form,
         count: usize,
         role: Role,
-        selection: Option<&games::forms::sizing::Selection>,
+        sizing: PreviewSizing<'_>,
     ) -> anyhow::Result<Option<Preview>> {
-        let history = self.history(game, 90)?;
+        let history = self.history(game, PLAN_HISTORY)?;
         let Some(latest) = history.last() else {
             return Ok(None);
         };
         let issue = self.calendar.next(latest).context("没有可用的下一期日程")?;
-        if selection.is_none()
+        let cost = match sizing {
+            PreviewSizing::Budget(budget) => Some(budget.option.cost),
+            _ => None,
+        };
+        if !matches!(sizing, PreviewSizing::Custom(_))
             && (count == ARCHIVE_TICKETS || form != Form::Single)
             && let Some(detail) = self.store()?.archive(game, &issue.issue)?
         {
             let capture = detail.archive.capture;
             if let Some(plan) = capture.plans.into_iter().find(|plan| {
-                plan.play == play && plan.form == form && plan.role == role && !plan.extra_budget
+                plan.play == play
+                    && plan.form == form
+                    && plan.role == role
+                    && cost.map_or(!plan.extra_budget, |cost| cost == plan.cost)
             }) {
                 return Ok(Some(Preview {
                     input_issue: capture.input_issue,
@@ -282,11 +295,19 @@ impl Lab {
             sample: 0,
             history: &history,
         };
-        let plan = match selection {
-            Some(selection) => {
+        let plan = match sizing {
+            PreviewSizing::Custom(selection) => {
                 games::forms::generate_sized(&request, selection, games::forms::SizingMode::Custom)
             }
-            None => games::forms::generate_form(&request, form),
+            PreviewSizing::Budget(budget) => budget.resolve(&request)?.generate(&request),
+            PreviewSizing::Default if form.is_dantuo() => {
+                let budget = budgets::list(game, play, form)?
+                    .into_iter()
+                    .find(|budget| budget.option.is_default)
+                    .context("缺少默认胆拖成本档")?;
+                budget.resolve(&request)?.generate(&request)
+            }
+            PreviewSizing::Default => games::forms::generate_form(&request, form),
         }?;
         Ok(Some(Preview {
             input_issue: latest.issue.clone(),
@@ -309,7 +330,7 @@ impl Lab {
 
     fn freeze_game(&self, game: Game, now: impl Fn() -> DateTime<Utc>) -> anyhow::Result<()> {
         let at = now();
-        let records = self.store()?.history(game, 90)?;
+        let records = self.store()?.history(game, PLAN_HISTORY)?;
         let input_revisions = records
             .iter()
             .map(|row| (row.draw.issue.clone(), row.revision))
@@ -332,16 +353,18 @@ impl Lab {
         for (play, _) in game.plays() {
             for (form, _) in games::forms::options(game, &play) {
                 for budget in budgets::list(game, &play, form)? {
+                    let request = Request {
+                        game,
+                        issue: &issue.issue,
+                        play: &play,
+                        count: ARCHIVE_TICKETS,
+                        role: Role::Primary,
+                        sample: 0,
+                        history: &history,
+                    };
+                    let budget = budget.resolve(&request)?;
                     for role in Role::ALL {
-                        plans.push(budget.generate(&Request {
-                            game,
-                            issue: &issue.issue,
-                            play: &play,
-                            count: ARCHIVE_TICKETS,
-                            role,
-                            sample: 0,
-                            history: &history,
-                        })?);
+                        plans.push(budget.generate(&Request { role, ..request })?);
                     }
                 }
             }
@@ -382,11 +405,14 @@ impl Lab {
         let historical = matches!(&scope, ReviewScope::Historical(_));
         match scope {
             ReviewScope::Historical(budget) => {
-                let history = self.history(game, limit + 40)?;
-                let first = history.len().saturating_sub(limit).max(10);
+                let history = self.history(game, limit + PLAN_HISTORY)?;
+                let first = history.len().saturating_sub(limit).max(MIN_REPLAY_HISTORY);
                 for index in first..history.len() {
                     let draw = &history[index];
-                    let request = replay_request(play, Role::Baseline, draw, &history[..index]);
+                    let start = index.saturating_sub(PLAN_HISTORY);
+                    let request =
+                        replay_request(play, Role::Baseline, draw, &history[start..index]);
+                    let budget = budget.resolve(&request)?;
                     let resolve = |role| {
                         replay_plan(&Request { role, ..request }, &budget, draw)
                             .map(|(_, result)| result)
@@ -454,9 +480,9 @@ impl Lab {
         role: Role,
         limit: usize,
     ) -> anyhow::Result<Option<ReplayDetail>> {
-        let mut records = self.store()?.history(game, limit + 40)?;
+        let mut records = self.store()?.history(game, limit + PLAN_HISTORY)?;
         records.reverse();
-        let first = records.len().saturating_sub(limit).max(10);
+        let first = records.len().saturating_sub(limit).max(MIN_REPLAY_HISTORY);
         let Some(index) = (first..records.len()).find(|&i| records[i].draw.issue == issue) else {
             return Ok(None);
         };
@@ -464,13 +490,11 @@ impl Lab {
         let history: Vec<_> = records
             .into_iter()
             .take(index)
+            .skip(index.saturating_sub(PLAN_HISTORY))
             .map(|row| row.draw)
             .collect();
-        let (plan, result) = replay_plan(
-            &replay_request(play, role, &draw.draw, &history),
-            budget,
-            &draw.draw,
-        )?;
+        let request = replay_request(play, role, &draw.draw, &history);
+        let (plan, result) = replay_plan(&request, &budget.resolve(&request)?, &draw.draw)?;
         Ok(Some(ReplayDetail {
             input_issue: history.last().unwrap().issue.clone(),
             guide: crate::calculator::guide(game, play, Some(&draw.draw)),
@@ -500,7 +524,7 @@ fn replay_request<'a>(
 
 fn replay_plan(
     request: &Request<'_>,
-    budget: &Budget,
+    budget: &ResolvedBudget<'_>,
     draw: &Draw,
 ) -> anyhow::Result<(Plan, PlanResult)> {
     let plan = budget.generate(request)?;
@@ -511,6 +535,12 @@ fn replay_plan(
 pub enum ReviewScope {
     Historical(Budget),
     Archived { form: Form, cost: Option<Money> },
+}
+
+pub enum PreviewSizing<'a> {
+    Default,
+    Custom(&'a Selection),
+    Budget(&'a Budget),
 }
 
 #[derive(Serialize)]
@@ -737,7 +767,7 @@ mod tests {
                 Form::Single,
                 ARCHIVE_TICKETS,
                 Role::Primary,
-                None,
+                PreviewSizing::Default,
             )?
             .unwrap();
         assert!(preview.frozen);
@@ -748,12 +778,13 @@ mod tests {
                 Form::DantuoBoth,
                 ARCHIVE_TICKETS,
                 Role::Primary,
-                None,
+                PreviewSizing::Default,
             )?
             .unwrap();
         assert!(dantuo.frozen);
         assert_eq!(dantuo.plan.tickets.len(), 8);
         assert!(dantuo.plan.structure.is_some());
+        assert!(dantuo.plan.version.ends_with("-adaptive-v1"));
         let sizing =
             games::forms::sizing::prepare(game, game.default_play(), Form::DantuoBoth, "3:5,0:2")?;
         let custom = lab
@@ -763,7 +794,7 @@ mod tests {
                 Form::DantuoBoth,
                 ARCHIVE_TICKETS,
                 Role::Primary,
-                Some(&sizing),
+                PreviewSizing::Custom(&sizing),
             )?
             .unwrap();
         assert!(!custom.frozen);
@@ -771,6 +802,34 @@ mod tests {
         assert_eq!(custom.plan.tickets.len(), 20);
         assert_eq!(custom.plan.cost, 4000);
         let snapshot = lab.store()?.archive(game, &next.issue)?.unwrap();
+        let tiers = budgets::list(game, game.default_play(), Form::DantuoBoth)?;
+        let alternate = tiers
+            .iter()
+            .find(|budget| !budget.option.is_default)
+            .unwrap();
+        let preview_at_cost = lab
+            .preview(
+                game,
+                game.default_play(),
+                Form::DantuoBoth,
+                ARCHIVE_TICKETS,
+                Role::Primary,
+                PreviewSizing::Budget(alternate),
+            )?
+            .unwrap();
+        assert!(preview_at_cost.frozen);
+        let frozen_plan = snapshot
+            .archive
+            .capture
+            .plans
+            .iter()
+            .find(|plan| {
+                plan.form == Form::DantuoBoth
+                    && plan.role == Role::Primary
+                    && plan.cost == alternate.option.cost
+            })
+            .unwrap();
+        assert_eq!(preview_at_cost.plan.tickets, frozen_plan.tickets);
         assert_eq!(
             snapshot.archive.capture.input_revisions.get("2026137"),
             Some(&1)
@@ -942,7 +1001,7 @@ mod tests {
                     Form::Single,
                     ARCHIVE_TICKETS,
                     Role::Primary,
-                    None,
+                    PreviewSizing::Default,
                 )?
                 .unwrap();
             assert!(preview.frozen);
