@@ -130,6 +130,8 @@ export type ValidationStrategy = {
   role: 'primary' | 'challenger'
   winRate: number
   winRateDelta: number
+  breakEvenRate: number | null
+  breakEvenRateDelta: number | null
   meanNetDelta: number | null
   netDeltaWithoutLargest: number | null
   largestImpact: { issue: string; delta: number } | null
@@ -140,6 +142,7 @@ export type ValidationSegment = {
   lastIssue: string
   payoutIssues: number
   randomWinRate: number
+  randomBreakEvenRate: number | null
   strategies: ValidationStrategy[]
 }
 export type ReplayValidation = {

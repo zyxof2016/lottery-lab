@@ -20,6 +20,7 @@ pub fn observe(
     );
 
     let mut random_wins = u8::from(baseline.wins > 0);
+    let mut random_break_evens = u8::from(baseline.prize.is_some_and(|prize| prize >= cost));
     let mut random_prize = baseline.prize.map(u128::from);
     for sample in 1..RANDOM_RUNS {
         let plan = budget.generate(&Request { sample, ..*request })?;
@@ -37,20 +38,25 @@ pub fn observe(
                 total.zip(amount).map(|(a, b)| a + b)
             });
         random_wins += u8::from(won);
+        random_break_evens += u8::from(prize.is_some_and(|prize| prize >= u128::from(cost)));
         random_prize = random_prize.zip(prize).map(|(a, b)| a + b);
     }
     // Stakes match within each issue, so the paired prize difference is also the net difference.
-    let net_deltas = random_prize.zip(primary.prize.zip(challenger.prize)).map(
+    let payout = random_prize.zip(primary.prize.zip(challenger.prize)).map(
         |(total, (primary, challenger))| {
             let random = total as f64 / f64::from(RANDOM_RUNS);
-            [primary as f64 - random, challenger as f64 - random]
+            Payout {
+                net_deltas: [primary as f64 - random, challenger as f64 - random],
+                break_even: [primary >= cost, challenger >= cost],
+                random_break_even_rate: f64::from(random_break_evens) / f64::from(RANDOM_RUNS),
+            }
         },
     );
     Ok(ReplayPoint {
         issue: draw.issue.clone(),
         random_win_rate: f64::from(random_wins) / f64::from(RANDOM_RUNS),
         wins: [primary.wins > 0, challenger.wins > 0],
-        net_deltas,
+        payout,
     })
 }
 
@@ -58,7 +64,13 @@ pub struct ReplayPoint {
     issue: String,
     random_win_rate: f64,
     wins: [bool; 2],
-    net_deltas: Option<[f64; 2]>,
+    payout: Option<Payout>,
+}
+
+struct Payout {
+    net_deltas: [f64; 2],
+    break_even: [bool; 2],
+    random_break_even_rate: f64,
 }
 
 #[derive(Serialize)]
@@ -78,6 +90,7 @@ struct Segment {
     last_issue: String,
     payout_issues: usize,
     random_win_rate: f64,
+    random_break_even_rate: Option<f64>,
     strategies: [Strategy; 2],
 }
 
@@ -87,6 +100,8 @@ struct Strategy {
     role: Role,
     win_rate: f64,
     win_rate_delta: f64,
+    break_even_rate: Option<f64>,
+    break_even_rate_delta: Option<f64>,
     mean_net_delta: Option<f64>,
     net_delta_without_largest: Option<f64>,
     largest_impact: Option<Impact>,
@@ -123,18 +138,33 @@ fn segment(points: &[ReplayPoint]) -> Option<Segment> {
             .map(|point| point.random_win_rate)
             .sum::<f64>()
         / issues as f64;
-    let payout_issues = points
-        .iter()
-        .filter(|point| point.net_deltas.is_some())
-        .count();
+    let payouts = points.iter().filter_map(|point| point.payout.as_ref());
+    let payout_issues = payouts.clone().count();
+    let random_break_even_rate = (payout_issues > 0).then(|| {
+        100.0
+            * payouts
+                .clone()
+                .map(|point| point.random_break_even_rate)
+                .sum::<f64>()
+            / payout_issues as f64
+    });
     let strategies = [Role::Primary, Role::Challenger].map(|role| {
         let index = usize::from(role == Role::Challenger);
         let win_rate =
             100.0 * points.iter().filter(|point| point.wins[index]).count() as f64 / issues as f64;
+        let break_even_rate = (payout_issues > 0).then(|| {
+            100.0
+                * payouts
+                    .clone()
+                    .filter(|point| point.break_even[index])
+                    .count() as f64
+                / payout_issues as f64
+        });
         let deltas = points.iter().filter_map(|point| {
             point
-                .net_deltas
-                .map(|values| (point.issue.as_str(), values[index]))
+                .payout
+                .as_ref()
+                .map(|payout| (point.issue.as_str(), payout.net_deltas[index]))
         });
         let total: f64 = deltas.clone().map(|(_, delta)| delta).sum();
         let largest_impact = deltas
@@ -151,6 +181,10 @@ fn segment(points: &[ReplayPoint]) -> Option<Segment> {
             role,
             win_rate,
             win_rate_delta: win_rate - random_win_rate,
+            break_even_rate,
+            break_even_rate_delta: break_even_rate
+                .zip(random_break_even_rate)
+                .map(|(actual, random)| actual - random),
             mean_net_delta: (payout_issues > 0).then(|| total / payout_issues as f64),
             net_delta_without_largest,
             largest_impact,
@@ -162,6 +196,7 @@ fn segment(points: &[ReplayPoint]) -> Option<Segment> {
         last_issue,
         payout_issues,
         random_win_rate,
+        random_break_even_rate,
         strategies,
     })
 }
@@ -182,7 +217,11 @@ mod tests {
             issue: issue.into(),
             random_win_rate,
             wins,
-            net_deltas,
+            payout: net_deltas.map(|net_deltas| Payout {
+                net_deltas,
+                break_even: [issue == "1", false],
+                random_break_even_rate: 0.25,
+            }),
         });
         let summary = summarize(&points).unwrap();
         let primary = &summary.overall.strategies[0];
@@ -193,6 +232,9 @@ mod tests {
         assert_eq!(later.strategies[0].mean_net_delta, Some(-200.0));
         assert_eq!(later.strategies[0].net_delta_without_largest, None);
         assert_eq!(summary.overall.random_win_rate, 37.5);
+        assert_eq!(summary.overall.random_break_even_rate, Some(25.0));
+        assert_eq!(primary.break_even_rate, Some(100.0 / 3.0));
+        assert_eq!(primary.break_even_rate_delta, Some(100.0 / 3.0 - 25.0));
         assert_eq!(primary.win_rate_delta, 12.5);
         assert_eq!(primary.mean_net_delta, Some(200.0));
         assert_eq!(primary.net_delta_without_largest, Some(-150.0));

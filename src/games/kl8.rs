@@ -3,6 +3,8 @@ use crate::domain::{Candidate, Diagnosis, Draw, Outcome, Plan, Role, Ticket, Tra
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashSet};
 
+mod pick3;
+
 const SHORT_WINDOW: usize = 20;
 const LONG_WINDOW: usize = 60;
 pub const PICK7_LARGE_PRESET_TICKETS: usize = 792;
@@ -97,15 +99,23 @@ pub(super) fn structured_ranking(
     total: usize,
     bankers: usize,
 ) -> PoolRanking {
-    let stats = HistoryStats::new(request);
-    let recent = stats.ranked(|row| (row.recent, row.long));
-    let long = stats.ranked(|row| (row.long, row.recent));
-    let omission = stats.ranked(|row| (row.missing, row.long));
     let challenger = request.role == Role::Challenger;
     let latest_limit = (total.div_ceil(4) + 2)
         .max(total.saturating_sub(60))
         .min(total)
         .min(20);
+    if challenger
+        && request.play == "pick3"
+        && bankers == 0
+        && total == 7
+        && request.history.len() >= pick3::HISTORY
+    {
+        return pick3::ranking(request, total, latest_limit);
+    }
+    let stats = HistoryStats::new(request);
+    let recent = stats.ranked(|row| (row.recent, row.long));
+    let long = stats.ranked(|row| (row.long, row.recent));
+    let omission = stats.ranked(|row| (row.missing, row.long));
     let mut selected = Vec::with_capacity(80);
     let mut taken = [false; 81];
     let mut latest_taken = 0;
@@ -382,6 +392,98 @@ mod tests {
                     ..base
                 },
                 Form::Multiple
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pick3_experiment_uses_recent_prior_draws_only_for_seven_number_pools() -> anyhow::Result<()>
+    {
+        let history: Vec<_> = (1..=61)
+            .map(|index| Draw {
+                game: Game::Kl8,
+                issue: format!("2026{index:03}"),
+                date: "2026-03-01".parse().unwrap(),
+                main: (0..20).map(|offset| (index + offset) % 80 + 1).collect(),
+                extra: vec![],
+                special: None,
+                prizes: Default::default(),
+                pool: None,
+                source: "fixture".into(),
+            })
+            .collect();
+        let request = Request {
+            game: Game::Kl8,
+            issue: "2026062",
+            play: "pick3",
+            count: 8,
+            role: Role::Challenger,
+            sample: 0,
+            history: &history,
+        };
+        let tiers = budgets::list(request.game, request.play, Form::Multiple)?;
+        let generate = |cost, request: &Request| {
+            tiers
+                .iter()
+                .find(|tier| tier.option.cost == cost)
+                .unwrap()
+                .resolve(request)?
+                .generate(request)
+        };
+        let plan = generate(7000, &request)?;
+        assert!(plan.version.starts_with("kl8-triple-coverage-v1"));
+        assert_eq!(plan.trace.sample_size, Some(60));
+        assert_eq!(plan.tickets.len(), 35);
+        let pool = &plan.structure.as_ref().unwrap().zones[0].pool;
+        assert_eq!(pool.len(), 7);
+        assert!(overlap(pool, &history.last().unwrap().main) <= 4);
+        assert_eq!(
+            plan.tickets,
+            generate(
+                7000,
+                &Request {
+                    history: &history[1..],
+                    ..request
+                }
+            )?
+            .tickets
+        );
+        assert!(
+            generate(
+                7000,
+                &Request {
+                    history: &history[2..],
+                    ..request
+                }
+            )?
+            .version
+            .contains("pool-frequency-v1")
+        );
+        assert!(
+            generate(4000, &request)?
+                .version
+                .contains("pool-frequency-v1")
+        );
+        assert!(
+            generate(
+                7000,
+                &Request {
+                    role: Role::Primary,
+                    ..request
+                }
+            )?
+            .version
+            .contains("pool-rotation-v1")
+        );
+        assert!(
+            generate(
+                7000,
+                &Request {
+                    issue: "2026061",
+                    ..request
+                }
             )
             .is_err()
         );

@@ -185,7 +185,7 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
       <PlaySelect game={game} options={overview?.plays} value={play} onChange={value => { setPlay(value); setCost(undefined); setReplayIssue(undefined) }} />
       <FormSelect forms={forms} value={form} onChange={value => { setForm(value); setCost(undefined); setReplayIssue(undefined) }} />
       {budget && budgets.data && <BudgetSelect budgets={budgets.data} budget={budget} onChange={value => { setCost(value); setReplayIssue(undefined) }} />}
-      <label><span>期次范围</span><select aria-label="期次范围" value={limit} onChange={event => setLimit(Number(event.target.value))}>{[10, 20, 40, 50].map(n => <option value={n} key={n}>最近 {n} 期</option>)}</select></label>
+      <label><span>期次范围</span><select aria-label="期次范围" value={limit} onChange={event => setLimit(Number(event.target.value))}>{[7, 10, 20, 30, 40, 50].map(n => <option value={n} key={n}>最近 {n} 期</option>)}</select></label>
     </div>
     {result && result.rows.length > 0 ? <>
       {historical && result.validation && <ReplayValidationPanel validation={result.validation} />}
