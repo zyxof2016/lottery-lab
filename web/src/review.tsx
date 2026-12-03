@@ -72,12 +72,6 @@ export function ArchivesPage({ game, overview, version, issue, search, navigate,
   const plan = capture?.plans.find(match)
   const result = detail?.results.find(match)
   const explanation = detail?.explanations?.find(match)
-  const pool = plan?.structure?.zones[0]?.pool
-  const peerPool = game === 'kl8' && play === 'pick3' && form === 'multiple' && (pool?.length === 6 || pool?.length === 7)
-    ? capture?.plans.find(item => item.play === play && item.form === form && item.role === role &&
-      item.structure?.zones[0]?.pool.length === (pool.length === 6 ? 7 : 6))?.structure?.zones[0].pool
-    : undefined
-  const sharedNumbers = pool && peerPool ? pool.filter(number => peerPool.includes(number)).length : 0
 
   function download() {
     if (!detail) return
@@ -132,7 +126,6 @@ export function ArchivesPage({ game, overview, version, issue, search, navigate,
               {result && <><strong>{money(result.prize)}</strong><span>模拟奖金</span></>}</div>
           </div>
           {plan.structure && <StructureSummary structure={plan.structure} game={game} winning={result ? detail.draw || undefined : undefined} />}
-          {pool && peerPool && <div className="hint"><Info size={16} /><span>与同策略 {peerPool.length} 码档共用 {sharedNumbers} 个号码，两档合计覆盖 {pool.length + peerPool.length - sharedNumbers} 个不同号码。</span></div>}
           <ReviewedTickets key={[selected, play, form, plan.cost, role].join('/')} game={game} plan={plan} result={result} winning={detail.draw} />
           <div className="panel-tail">
             <button type="button" className="secondary" onClick={() => onPurchase({
@@ -213,7 +206,6 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
           <span>累计模拟净额 · {metric.winIssues}/{metric.draws} 期见奖</span>
           <dl><div><dt>成本</dt><dd>{money(metric.cost)}</dd></div><div><dt>奖金</dt><dd>{money(metric.prize)}</dd></div>
             <div><dt>回本期数</dt><dd>{metric.breakEvenIssues}/{metric.draws}</dd></div>
-            {game === 'kl8' && <div><dt>整组零命中期数</dt><dd>{metric.zeroHitIssues}/{metric.draws}</dd></div>}
             {game === 'kl8' && Number(play.slice(4)) >= 7 && <div><dt>有正向命中奖的期数</dt><dd>{metric.positiveWinIssues}/{metric.draws}</dd></div>}
             {metric.largestPeriodPrize && <div><dt>单期最高奖金 · {metric.largestPeriodPrize.issue}</dt><dd>{money(metric.largestPeriodPrize.prize)}</dd></div>}
             {metric.largestTicketPrize && <div><dt>单注最高奖金 · {metric.largestTicketPrize.issue}</dt><dd>{money(metric.largestTicketPrize.prize)}</dd></div>}
@@ -228,10 +220,7 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
         <div className="table-wrap"><table className="comparison-table"><thead><tr><th>期号 / 日期</th>{roles.map(role => <th key={role}>{roleLabels[role]}净额</th>)}<th>{historical ? '明细' : '档案'}</th></tr></thead><tbody>{
           [...result.rows].reverse().map(row => <tr key={row.issue}>
             <td><strong>{row.issue}</strong><small>{row.date}</small></td>
-            {roles.map(role => { const item = row.results.find(value => value.role === role); return <td key={role}>
-              {item?.prize == null ? '待公布' : money(item.prize - item.cost)}
-              {item && <><small>{item.wins} 注中奖</small>{game === 'kl8' && <small>整组命中 {item.coveredMain} 个</small>}</>}
-            </td> })}
+            {roles.map(role => { const item = row.results.find(value => value.role === role); return <td key={role}>{item?.prize == null ? '待公布' : money(item.prize - item.cost)}<small>{item?.wins || 0} 注见奖</small></td> })}
             <td>{historical ? <button type="button" className="text-button" aria-expanded={replayIssue === row.issue}
               aria-label={'查看第 ' + row.issue + ' 期回放明细'} onClick={() => setReplayIssue(row.issue)}>查看明细</button> :
               <button type="button" className="text-button" onClick={() => navigate('archives', game, archiveTarget(row.issue))}>查看档案</button>}</td>
@@ -279,7 +268,7 @@ function ReplayInspection({ game, issue, play, form, budget, limit, version, clo
       <DiagnosisPanel game={game} plan={row.plan} result={row.result} guide={row.guide} />
       <section className="panel full-plan replay-tickets">
         <PanelHeading title="逐注核对" meta={row.plan.name} />
-        {row.plan.structure && <StructureSummary game={game} structure={row.plan.structure} winning={row.draw} />}
+        {row.plan.structure && <StructureSummary game={game} structure={row.plan.structure} />}
         <ReviewedTickets key={role} game={game} plan={row.plan} result={row.result} winning={row.draw} />
       </section>
       <PlanEvidence game={game} plan={row.plan} inputIssue={row.inputIssue} />

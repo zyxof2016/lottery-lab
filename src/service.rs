@@ -650,7 +650,6 @@ impl ComparisonRow {
                     cost: result.cost,
                     prize: result.prize,
                     best_main: result.best_main,
-                    covered_main: result.covered_main,
                     ticket_count: result.outcomes.len(),
                 })
                 .collect(),
@@ -669,7 +668,6 @@ struct ComparisonValue {
     cost: u64,
     prize: Option<u64>,
     best_main: usize,
-    covered_main: usize,
     ticket_count: usize,
 }
 
@@ -680,7 +678,6 @@ struct ComparisonMetrics {
     version: String,
     draws: usize,
     win_issues: usize,
-    zero_hit_issues: usize,
     positive_win_issues: usize,
     break_even_issues: usize,
     largest_period_prize: Option<PrizePeak>,
@@ -739,10 +736,6 @@ fn summarize(rows: &[ComparisonRow]) -> Vec<ComparisonMetrics> {
                 cost: values.iter().map(|value| value.cost).sum(),
                 prize: values.iter().map(|value| value.prize.unwrap()).sum(),
                 win_issues: values.iter().filter(|value| value.wins > 0).count(),
-                zero_hit_issues: values
-                    .iter()
-                    .filter(|value| value.covered_main == 0)
-                    .count(),
                 positive_win_issues: values
                     .iter()
                     .filter(|value| value.positive_wins > 0)

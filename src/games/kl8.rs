@@ -227,17 +227,8 @@ pub fn generate(request: &Request<'_>) -> Plan {
         });
     }
 
-    let candidates: BTreeSet<_> = if count == 1 {
-        values.into_iter().map(|number| vec![number]).collect()
-    } else {
-        let mut rng = request.rng("exposure");
-        (0..400).map(|_| rng.sample(&values, count)).collect()
-    };
-    let mut tie_breaks = request.rng("exposure-ties");
-    let candidates: Vec<_> = candidates
-        .into_iter()
-        .map(|numbers| (numbers, tie_breaks.next()))
-        .collect();
+    let mut rng = request.rng("exposure");
+    let candidates: BTreeSet<_> = (0..400).map(|_| rng.sample(&values, count)).collect();
     let challenger = request.role == Role::Challenger;
     let mut uses = [0_usize; 81];
     let mut used_pairs = HashSet::new();
@@ -247,8 +238,8 @@ pub fn generate(request: &Request<'_>) -> Plan {
     for _ in 0..request.count {
         let (numbers, _, new, repeats, pair_repeats) = candidates
             .iter()
-            .filter(|(numbers, _)| !tickets.iter().any(|ticket| &ticket.main == numbers))
-            .map(|(numbers, tie)| {
+            .filter(|row| !tickets.iter().any(|ticket| &ticket.main == *row))
+            .map(|numbers| {
                 let new = numbers.iter().filter(|&&n| uses[n as usize] == 0).count();
                 let repeats = tickets
                     .iter()
@@ -264,7 +255,7 @@ pub fn generate(request: &Request<'_>) -> Plan {
                 } else {
                     (new, count - repeats, 45 - pair_repeats)
                 };
-                (numbers, (score, *tie), new, repeats, pair_repeats)
+                (numbers, score, new, repeats, pair_repeats)
             })
             .max_by_key(|(_, score, _, _, _)| *score)
             .unwrap();
@@ -278,16 +269,16 @@ pub fn generate(request: &Request<'_>) -> Plan {
         ));
     }
 
-    let mut plan = request.plan(
+    request.plan(
         if challenger {
             "号码对去重"
         } else {
             "号码覆盖分散"
         },
         if challenger {
-            "pairs-v2"
+            "pairs-v1"
         } else {
-            "coverage-v2"
+            "coverage-v1"
         },
         tickets,
         vec![
@@ -306,17 +297,11 @@ pub fn generate(request: &Request<'_>) -> Plan {
             candidate_count: Some(candidates.len()),
             sampled: candidates
                 .into_iter()
-                .map(|(numbers, _)| Ticket::new(numbers, vec![]))
+                .map(|numbers| Ticket::new(numbers, vec![]))
                 .collect(),
             ..Trace::default()
         },
-    );
-    if count == 1 {
-        plan.trace.selection_order[0] = "选一枚举 01–80 的全部候选，每注只取一个号码。".into();
-    }
-    plan.trace.selection_order[2] =
-        "号码对指同一注中任选两个号码。评分相同时按期次种子的顺序取号。".into();
-    plan
+    )
 }
 
 pub fn settle(ticket: &Ticket, draw: &Draw) -> Outcome {
@@ -516,32 +501,5 @@ mod tests {
             vec![400, 1000, 3200]
         );
         Ok(())
-    }
-
-    #[test]
-    fn single_pick_one_breaks_equal_scores_by_issue() {
-        for role in [Role::Primary, Role::Challenger] {
-            let request = Request {
-                game: Game::Kl8,
-                issue: "2026323",
-                play: "pick1",
-                count: 8,
-                role,
-                sample: 0,
-                history: &[],
-            };
-            let current = generate(&request);
-            let next = generate(&Request {
-                issue: "2026324",
-                ..request
-            });
-            assert_eq!(current.trace.candidate_count, Some(80));
-            assert_eq!(current.cost, 1600);
-            assert_eq!(current.tickets, generate(&request).tickets);
-            assert_ne!(
-                current.tickets.into_iter().collect::<BTreeSet<_>>(),
-                next.tickets.into_iter().collect::<BTreeSet<_>>(),
-            );
-        }
     }
 }
