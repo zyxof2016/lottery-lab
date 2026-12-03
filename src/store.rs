@@ -211,6 +211,27 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    pub fn archived_costs(
+        &self,
+        game: Game,
+        play: &str,
+        form: Form,
+    ) -> anyhow::Result<Vec<(Money, usize)>> {
+        let mut query = self.0.prepare(
+            "SELECT json_extract(p.value, '$.cost') AS cost, MAX(json_array_length(p.value, '$.tickets'))
+             FROM (SELECT payload FROM archives WHERE game = ?1 ORDER BY issue DESC LIMIT 50) a
+             JOIN json_each(a.payload, '$.plans') p
+             WHERE json_extract(p.value, '$.play') = ?2
+               AND COALESCE(json_extract(p.value, '$.form'), 'single') = ?3
+               AND json_extract(p.value, '$.role') = 'primary'
+             GROUP BY cost",
+        )?;
+        let rows = query.query_map(params![game.code(), play, form.code()], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn archive_results(
         &self,
         game: Game,

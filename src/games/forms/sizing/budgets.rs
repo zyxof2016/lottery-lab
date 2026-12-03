@@ -1,4 +1,4 @@
-use super::{Selection, adaptive, exact_shapes, layout, manual, selection, sized_specs};
+use super::{Selection, adaptive, exact_shapes, layout, selection, sized_specs};
 use crate::{
     domain::{Form, Game, Money, Plan, Role},
     games::{
@@ -12,7 +12,6 @@ use std::collections::BTreeMap;
 
 const MAX_ARCHIVE_TICKETS: usize = 120;
 const COMPOUND_BUDGET_LIMITS: [Money; 4] = [1_000, 2_000, 5_000, 10_000];
-const KL8_EXTRA_COMPOUND_LIMITS: [Money; 3] = [20_000, 50_000, forms::MAX_RECOMMENDED_COST];
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,23 +35,13 @@ impl Budget {
         let decision = if self.adaptive.is_empty() {
             None
         } else {
-            let reference = Request {
+            let primary = generate(&Request {
                 count: adaptive::REFERENCE_TICKETS,
                 role: Role::Primary,
                 sample: 0,
                 ..*request
-            };
-            let primary = if request.game == Game::Kl8 {
-                crate::games::kl8::banker_reference(&reference)
-            } else {
-                generate(&reference)?
-            };
-            adaptive::choose(
-                &self.adaptive,
-                request.game,
-                &primary,
-                request.history.len(),
-            )
+            })?;
+            adaptive::choose(&self.adaptive, &primary, request.history.len())
         };
         Ok(ResolvedBudget {
             budget: self,
@@ -176,21 +165,8 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
     if form.is_multiple() {
         for limit in compound_limits(game) {
             let max_tickets = (limit / options.unit_cost) as usize;
-            let ticket_range = if game == Game::Kl8 {
-                let zone = &options.zones[0];
-                let Some(tickets) = (zone.total_min..=zone.total_max)
-                    .map(|pool| manual::combinations(pool, zone.width))
-                    .take_while(|&tickets| tickets <= max_tickets as u128)
-                    .last()
-                else {
-                    continue;
-                };
-                tickets as usize..=tickets as usize
-            } else {
-                1..=max_tickets
-            };
             // Shapes can span more than one number zone, even when a cheaper old tier exists.
-            for tickets in ticket_range.rev() {
+            for tickets in (1..=max_tickets).rev() {
                 if let Some(budget) = budgets
                     .iter_mut()
                     .find(|budget| budget.option.ticket_count == tickets)
@@ -222,14 +198,12 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
 }
 
 fn compound_limits(game: Game) -> impl Iterator<Item = Money> {
-    let extra = if game == Game::Kl8 {
-        &KL8_EXTRA_COMPOUND_LIMITS[..]
+    let limits = if game == Game::Kl8 {
+        &[][..]
     } else {
-        &[]
+        &COMPOUND_BUDGET_LIMITS[..]
     };
-    COMPOUND_BUDGET_LIMITS
-        .into_iter()
-        .chain(extra.iter().copied())
+    limits.iter().copied()
 }
 
 #[cfg(test)]
@@ -252,7 +226,7 @@ mod tests {
                     );
                     if form == Form::Single {
                         assert_eq!(budgets.len(), 1);
-                    } else if form.is_dantuo() {
+                    } else if form.is_dantuo() || game == Game::Kl8 {
                         assert!((2..=3).contains(&budgets.len()), "{game} {play} {form:?}");
                         assert!(
                             budgets
@@ -288,9 +262,7 @@ mod tests {
                     );
                     for budget in budgets {
                         assert!(budget.option.cost <= forms::MAX_RECOMMENDED_COST);
-                        if game != Game::Kl8 || !form.is_multiple() {
-                            assert!(budget.option.ticket_count <= MAX_ARCHIVE_TICKETS);
-                        }
+                        assert!(budget.option.ticket_count <= MAX_ARCHIVE_TICKETS);
                         for role in Role::ALL {
                             let request = Request {
                                 game,
@@ -336,25 +308,37 @@ mod tests {
             BTreeMap::from([(2000, 1400), (5000, 1400), (10_000, 5600)])
         );
         assert_eq!(
-            capped(Game::Kl8, "pick10", Form::Multiple)?,
-            BTreeMap::from([
-                (5000, 2200),
-                (10_000, 2200),
-                (20_000, 13_200),
-                (50_000, 13_200),
-                (100_000, 57_200)
-            ])
-        );
-        assert_eq!(
-            capped(Game::Kl8, "pick3", Form::Multiple)?
-                .range(20_000..)
-                .map(|(&limit, &cost)| (limit, cost))
-                .collect::<Vec<_>>(),
-            vec![(20_000, 16_800), (50_000, 44_000), (100_000, 91_000)]
-        );
-        assert_eq!(
             capped(Game::Dlt, "add", Form::MultipleBoth)?,
             BTreeMap::from([(10_000, 5400)])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn kl8_pick_three_uses_regular_compound_costs_and_reference_tickets() -> anyhow::Result<()> {
+        let budgets = list(Game::Kl8, "pick3", Form::Multiple)?;
+        assert_eq!(
+            budgets
+                .iter()
+                .map(|budget| budget.option.cost)
+                .collect::<Vec<_>>(),
+            [800, 4000, 7000]
+        );
+        let request = Request {
+            game: Game::Kl8,
+            issue: "2026324",
+            play: "pick3",
+            count: ARCHIVE_TICKETS,
+            role: Role::Primary,
+            sample: 0,
+            history: &[],
+        };
+        let plan = budgets[0].resolve(&request)?.generate(&request)?;
+        assert_eq!(plan.version, "kl8-coverage-v1-multiple-v1");
+        assert!(
+            plan.trace.pool_evidence[0].picks[0]
+                .source
+                .contains("策略参考")
         );
         Ok(())
     }

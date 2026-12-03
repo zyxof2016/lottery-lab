@@ -112,6 +112,14 @@ struct SizingQuery {
 }
 
 #[derive(Deserialize)]
+struct ArchiveBudgetQuery {
+    #[serde(flatten)]
+    sizing: SizingQuery,
+    #[serde(default)]
+    archived: bool,
+}
+
+#[derive(Deserialize)]
 struct CompareQuery {
     game: Game,
     play: Option<String>,
@@ -346,13 +354,33 @@ async fn archives(State(lab): State<Arc<Lab>>, Query(query): Query<GameQuery>) -
     Ok(Json(rows).into_response())
 }
 
-async fn archive_budgets(Query(query): Query<SizingQuery>) -> ApiResult {
+async fn archive_budgets(
+    State(lab): State<Arc<Lab>>,
+    Query(query): Query<ArchiveBudgetQuery>,
+) -> ApiResult {
+    let archived = query.archived;
+    let query = query.sizing;
     let (play, form) = review_options(query.game, query.play, Some(query.form))?;
-    let options: Vec<_> = budgets::list(query.game, &play, form)?
+    let mut options: BTreeMap<_, _> = budgets::list(query.game, &play, form)?
         .into_iter()
-        .map(|budget| budget.option)
+        .map(|budget| (budget.option.cost, budget.option))
         .collect();
-    Ok(Json(options).into_response())
+    if archived && query.game == Game::Kl8 {
+        let costs = tokio::task::spawn_blocking(move || {
+            lab.store()?.archived_costs(query.game, &play, form)
+        })
+        .await
+        .map_err(anyhow::Error::from)??;
+        for (cost, ticket_count) in costs {
+            options.entry(cost).or_insert(budgets::BudgetOption {
+                cost,
+                ticket_count,
+                is_default: false,
+                budget_limits: vec![],
+            });
+        }
+    }
+    Ok(Json(options.into_values().collect::<Vec<_>>()).into_response())
 }
 
 async fn archive(

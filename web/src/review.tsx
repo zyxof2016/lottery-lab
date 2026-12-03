@@ -167,8 +167,10 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
   const form = forms.some(item => item.id === preferredForm) ? preferredForm : 'single'
   const filters = new URLSearchParams({ game, play, form })
   const loadingScope = !overview && (preferredHistory === undefined || preferredForm !== 'single')
-  const budgets = useRemote<BudgetOption[]>(form !== 'single' ? '/api/archives/budgets?' + filters : null)
-  const budget = budgets.data?.find(item => preferredCost == null ? item.isDefault : item.cost === preferredCost)
+  const archivedBudgets = !historical && game === 'kl8'
+  const budgets = useRemote<BudgetOption[]>(form !== 'single' ? '/api/archives/budgets?' + filters + (archivedBudgets ? '&archived=true' : '') : null, archivedBudgets ? version : undefined)
+  const preferredBudget = budgets.data?.find(item => item.cost === preferredCost)
+  const budget = preferredBudget ?? budgets.data?.find(item => item.isDefault)
   const query = new URLSearchParams(filters)
   query.set('historical', String(historical))
   query.set('limit', String(limit))
@@ -196,6 +198,7 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
       {budget && budgets.data && <BudgetSelect budgets={budgets.data} budget={budget} onChange={value => { setCost(value); setReplayIssue(undefined) }} />}
       <label><span>期次范围</span><select aria-label="期次范围" value={limit} onChange={event => setLimit(Number(event.target.value))}>{[7, 10, 20, 30, 40, 50].map(n => <option value={n} key={n}>最近 {n} 期</option>)}</select></label>
     </div>
+    {form !== 'single' && preferredCost != null && budget && !preferredBudget && <p className="hint">当前复盘范围没有 {money(preferredCost)} 成本档，已显示默认档。</p>}
     {result && result.rows.length > 0 ? <>
       {historical && result.validation && <ReplayValidationPanel validation={result.validation} />}
       <section className="panel comparison-summary">
