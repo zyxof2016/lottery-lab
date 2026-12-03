@@ -125,6 +125,7 @@ export type ComparisonValue = {
   cost: number
   prize: number | null
   bestMain: number
+  coveredMain: number
   ticketCount: number
 }
 export type ValidationStrategy = {
@@ -163,6 +164,7 @@ export type Comparison = {
     version: string
     draws: number
     winIssues: number
+  zeroHitIssues: number
     positiveWinIssues: number
     breakEvenIssues: number
     largestPeriodPrize: { issue: string; prize: number } | null
