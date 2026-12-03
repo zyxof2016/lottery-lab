@@ -13,7 +13,7 @@ export function TrendsPage({ game, version, navigate }: { game: Game; version: s
   const [zone, setZone] = useState<TrendZone>(games[game].zones[0][0])
   const [view, setView] = useState<View>('chart')
   const [display, setDisplay] = useState<ChartOptions>({ showGaps: false, showLine: true, highlight: '' })
-  const rows = useRemote<Draw[]>('/api/draws?game=' + game + '&limit=' + sample, version, true)
+  const rows = useRemote<Draw[]>('/api/draws?game=' + game + '&limit=' + sample, version)
   const draws = rows.data
   const zones = games[game].zones
   const zoneLabel = zones.find(([id]) => id === zone)?.[1] ?? ''

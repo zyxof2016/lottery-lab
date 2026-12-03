@@ -136,11 +136,11 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub fn draw_count(&self, game: Game) -> anyhow::Result<usize> {
+    pub fn draw_counts(&self, game: Game) -> anyhow::Result<(usize, usize)> {
         Ok(self.0.query_row(
-            "SELECT COUNT(DISTINCT issue) FROM draws WHERE game = ?",
+            "SELECT COUNT(DISTINCT issue), COUNT(*) FROM draws WHERE game = ?",
             [game.code()],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?)
     }
 
@@ -371,11 +371,20 @@ mod tests {
             store.ingest(std::slice::from_ref(&first), issue.draw_at)?,
             1
         );
+        assert_eq!(store.draw_counts(Game::Ssq)?, (2, 2));
         assert_eq!(store.ingest(&[first], issue.draw_at)?, 0);
+        assert_eq!(store.draw_counts(Game::Ssq)?, (2, 2));
+        assert_eq!(
+            store.ingest(&[draw("2026137", "2026-11-29", 9)], issue.draw_at)?,
+            1
+        );
+        assert_eq!(store.draw_counts(Game::Ssq)?, (2, 3));
+        assert_eq!(store.history(Game::Ssq, 1)?[0].revision, 1);
         assert_eq!(
             store.ingest(&[draw("2026138", "2026-12-01", 9)], issue.draw_at)?,
             1
         );
+        assert_eq!(store.draw_counts(Game::Ssq)?, (2, 4));
         let corrected = store.archive(Game::Ssq, "2026138")?.unwrap();
         assert_eq!(corrected.draw.unwrap().revision, 2);
         assert_eq!(corrected.archive.digest, frozen.archive.digest);

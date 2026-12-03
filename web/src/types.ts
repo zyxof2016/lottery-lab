@@ -42,6 +42,7 @@ export type GameOverview = {
   plays: Play[]
   defaultPlay: string
   drawCount: number
+  drawRevisionCount: number
   archiveCount: number
   sync: { attemptedAt: string | null; succeededAt: string | null; error: string | null; changes: number }
 }

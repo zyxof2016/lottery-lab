@@ -60,7 +60,7 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
 type Remote<T> = { data: T | undefined; error: string | null; loading: boolean }
 type RequestState<T> = Remote<T> & { key: string | null; path: string | null }
 
-export function useRemote<T>(path: string | null, version = '', keepPrevious = false): Remote<T> {
+export function useRemote<T>(path: string | null, version = ''): Remote<T> {
   const key = path === null ? null : path + '|' + version
   const [state, setState] = useState<RequestState<T>>({ key: null, path: null, data: undefined, error: null, loading: false })
   useEffect(() => {
@@ -70,14 +70,14 @@ export function useRemote<T>(path: string | null, version = '', keepPrevious = f
       if (!controller.signal.aborted) setState({ key, path, data, error: null, loading: false })
     }).catch(error => {
       if (!controller.signal.aborted) setState(current => ({
-        key, path, data: keepPrevious && current.path === path ? current.data : undefined, error: error.message, loading: false,
+        key, path, data: current.path === path ? current.data : undefined, error: error.message, loading: false,
       }))
     })
     return () => controller.abort()
-  }, [key, path, keepPrevious])
+  }, [key, path])
 
   if (state.key === key) return state
-  if (keepPrevious && state.path === path && state.data !== undefined) {
+  if (state.path === path && state.data !== undefined) {
     return { data: state.data, error: null, loading: true }
   }
   return { data: undefined, error: null, loading: !!path }

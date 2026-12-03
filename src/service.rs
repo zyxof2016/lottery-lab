@@ -162,8 +162,9 @@ impl Lab {
                 let count = if lab
                     .store()
                     .ok()
-                    .and_then(|db| db.draw_count(game).ok())
-                    .unwrap_or(0)
+                    .and_then(|db| db.draw_counts(game).ok())
+                    .unwrap_or_default()
+                    .0
                     < 100
                 {
                     120
@@ -207,6 +208,7 @@ impl Lab {
         let mut games = Vec::new();
         for game in Game::ALL {
             let latest = store.history(game, 1)?.pop();
+            let (draw_count, draw_revision_count) = store.draw_counts(game)?;
             let next = latest
                 .as_ref()
                 .and_then(|row| self.calendar.next(&row.draw));
@@ -241,7 +243,8 @@ impl Lab {
                     })
                     .collect(),
                 default_play: game.default_play(),
-                draw_count: store.draw_count(game)?,
+                draw_count,
+                draw_revision_count,
                 archive_count: store.archive_count(game)?,
                 sync: statuses.get(&game).cloned().unwrap_or_default(),
             });
@@ -563,6 +566,7 @@ pub struct GameOverview {
     pub default_play: &'static str,
     plays: Vec<PlayOption>,
     pub draw_count: usize,
+    pub draw_revision_count: usize,
     pub archive_count: usize,
     pub sync: SyncStatus,
 }

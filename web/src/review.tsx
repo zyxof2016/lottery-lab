@@ -46,7 +46,12 @@ export function ArchivesPage({ game, overview, version, issue, search, navigate,
   issue?: string; search: string; notice: (text: string) => void; onPurchase: (selection: PlanPurchase) => void
 }) {
   const rows = useRemote<ArchiveRow[]>('/api/archives?game=' + game, version)
-  const selected = issue || rows.data?.[0]?.issue
+  const latestIssue = rows.data?.[0]?.issue
+  const [initialIssue, setInitialIssue] = useState(latestIssue)
+  useEffect(() => {
+    if (!issue && latestIssue) setInitialIssue(current => current ?? latestIssue)
+  }, [issue, latestIssue])
+  const selected = issue ?? initialIssue ?? latestIssue
   const record = useRemote<ArchiveDetail>(selected ? '/api/archives/' + game + '/' + selected : null, version)
   const params = new URLSearchParams(search)
   const [preferredPlay, setPlay] = useState(params.get('play') || games[game].defaultPlay)
@@ -152,21 +157,25 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
   const [preferredForm, setForm] = useState<Form>((params.get('form') || 'single') as Form)
   const [preferredCost, setCost] = useState<number | undefined>(Number(params.get('cost')) || undefined)
   const [replayIssue, setReplayIssue] = useState<string>()
-  const historical = preferredHistory ?? (overview?.archiveCount === 0)
+  const archiveCount = overview?.archiveCount
+  useEffect(() => {
+    if (archiveCount !== undefined) setHistorical(current => current ?? (archiveCount === 0))
+  }, [archiveCount])
+  const historical = preferredHistory ?? (archiveCount === 0)
   const limit = preferredLimit ?? (historical ? 50 : 20)
   const forms = formOptions(overview, play)
   const form = forms.some(item => item.id === preferredForm) ? preferredForm : 'single'
   const filters = new URLSearchParams({ game, play, form })
-  const loadingForms = !overview && preferredForm !== 'single'
+  const loadingScope = !overview && (preferredHistory === undefined || preferredForm !== 'single')
   const budgets = useRemote<BudgetOption[]>(form !== 'single' ? '/api/archives/budgets?' + filters : null)
   const budget = budgets.data?.find(item => preferredCost == null ? item.isDefault : item.cost === preferredCost)
   const query = new URLSearchParams(filters)
   query.set('historical', String(historical))
   query.set('limit', String(limit))
   if (budget) query.set('cost', String(budget.cost))
-  const comparison = useRemote<Comparison>(!loadingForms && (form === 'single' || budget) ? '/api/compare?' + query : null, version)
+  const comparison = useRemote<Comparison>(!loadingScope && (form === 'single' || budget) ? '/api/compare?' + query : null, version)
   const result = comparison.data
-  const loading = loadingForms || budgets.loading || comparison.loading
+  const loading = loadingScope || budgets.loading || comparison.loading
   const error = budgets.error || comparison.error || (form !== 'single' && budgets.data && !budget ? '当前票型没有此成本档。' : null)
 
   function archiveTarget(issue: string) {
@@ -238,7 +247,7 @@ function ReplayInspection({ game, issue, play, form, budget, limit, version, clo
   const query = new URLSearchParams({ play, form, role, limit: String(limit) })
   if (budget) query.set('cost', String(budget.cost))
   const request = '/api/replay/' + game + '/' + issue + '?' + query
-  const replay = useRemote<ReplayDetail>(request, version, true)
+  const replay = useRemote<ReplayDetail>(request, version)
   const row = replay.data
   useEffect(() => {
     anchor.current?.focus({ preventScroll: true })

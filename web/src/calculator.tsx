@@ -42,6 +42,9 @@ export function CalculatorPage({ game, issue: requestedIssue, overview, version,
 
   const recent = useRemote<Draw[]>('/api/draws?game=' + game + '&limit=120', version)
   const latestIssue = recent.data?.[0]?.issue || overview?.latest?.issue || ''
+  useEffect(() => {
+    if (latestIssue) setSelection(current => current || latestIssue)
+  }, [latestIssue])
   const issue = selection || latestIssue
   const setupPath = '/api/calculator?' + new URLSearchParams({ game, play, form }).toString()
   const setup = useRemote<Setup>(setupPath)

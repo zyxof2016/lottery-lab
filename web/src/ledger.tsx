@@ -9,11 +9,11 @@ import type { Game, GameOverview } from './types'
 const currency = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' })
 const money = (cents: number | null) => cents === null ? '待公布' : currency.format(cents / 100)
 
-function useSettlement(records: PurchaseRecord[], overview: GameOverview[] | undefined) {
+function useSettlement(records: PurchaseRecord[], overview: GameOverview[] | undefined, refreshKey: number) {
   const [results, setResults] = useState<Record<string, Settlement | null>>({})
   const [problem, setProblem] = useState(false)
   const [refresh, setRefresh] = useState(0)
-  const syncKey = JSON.stringify(overview?.map(game => [game.game, game.latest?.issue, game.latest?.observedAt, game.sync.succeededAt]))
+  const syncKey = JSON.stringify(overview?.map(game => [game.game, game.latest?.issue, game.drawRevisionCount]))
   useEffect(() => {
     const known: [Game, string | null][] = JSON.parse(syncKey || '[]')
     const latest = new Map(known.map(([game, issue]) => [game, issue]))
@@ -39,12 +39,12 @@ function useSettlement(records: PurchaseRecord[], overview: GameOverview[] | und
 
     void refreshAll()
     return () => request.abort()
-  }, [records, syncKey, refresh])
+  }, [records, syncKey, refresh, refreshKey])
   return { results, problem, retry: () => setRefresh(value => value + 1) }
 }
 
-export function LedgerPage({ ledger, game, overview, notice }: {
-  ledger: Ledger; game: Game; overview?: GameOverview[]; notice: (message: string) => void
+export function LedgerPage({ ledger, game, overview, refreshKey, notice }: {
+  ledger: Ledger; game: Game; overview?: GameOverview[]; refreshKey: number; notice: (message: string) => void
 }) {
   const [manual, setManual] = useState(false)
   const [editing, setEditing] = useState<PurchaseRecord>()
@@ -52,7 +52,7 @@ export function LedgerPage({ ledger, game, overview, notice }: {
   const [origin, setOrigin] = useState('')
   const [limit, setLimit] = useState(20)
   const fileInput = useRef<HTMLInputElement>(null)
-  const { results, problem, retry } = useSettlement(ledger.records, overview)
+  const { results, problem, retry } = useSettlement(ledger.records, overview, refreshKey)
   const rows = ledger.records.filter(row =>
     (!gameFilter || row.game === gameFilter) && (!origin || row.numbers.kind === origin))
   const totals = rows.reduce((summary, row) => {

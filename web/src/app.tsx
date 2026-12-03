@@ -84,7 +84,7 @@ export function App() {
 
   const selected = overview?.games.find(item => item.game === game)
   const now = overview?.now || new Date().toISOString()
-  const version = [selected?.latest?.observedAt, selected?.phase, selected?.archiveCount, selected?.sync.succeededAt, refreshKey].join('|')
+  const version = [selected?.drawRevisionCount, selected?.next?.drawAt, selected?.archiveCount, refreshKey].join('|')
   const lastSync = overview?.games.map(item => item.sync.succeededAt).filter(Boolean).sort().at(-1)
   const title = navigation.find(item => item.id === page)!.label
 
@@ -156,7 +156,7 @@ export function App() {
         {page === 'plan' && <PlanPage key={game} game={game} overview={selected} version={version} navigate={navigate} notice={setToast} onPurchase={setPurchase} />}
         {page === 'draws' && <DrawsPage key={game} game={game} overview={selected} version={version} navigate={navigate} />}
         {page === 'calculator' && <CalculatorPage key={game + '/' + (issue || '')} game={game} issue={issue} overview={selected} version={version} navigate={navigate} />}
-        {page === 'ledger' && <LedgerPage ledger={ledger} game={game} overview={overview?.games} notice={setToast} />}
+        {page === 'ledger' && <LedgerPage ledger={ledger} game={game} overview={overview?.games} refreshKey={refreshKey} notice={setToast} />}
         {page === 'trends' && <TrendsPage key={game} game={game} version={version} navigate={navigate} />}
         {page === 'archives' && <ArchivesPage key={game + archiveSearch} game={game} issue={issue} search={archiveSearch} overview={selected} version={version} navigate={navigate} notice={setToast} onPurchase={setPurchase} />}
         {page === 'review' && <ReviewPage key={game + reviewSearch} game={game} overview={selected} version={version} navigate={navigate} search={reviewSearch} />}
