@@ -1,6 +1,212 @@
 use super::{Request, add_spread_diagnosis, baseline, combinations, overlap, uncovered};
-use crate::domain::{Diagnosis, Draw, Outcome, Plan, Role, Ticket, Trace, amount};
+use crate::domain::{Candidate, Diagnosis, Draw, Outcome, Plan, Role, Ticket, Trace, amount};
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashSet};
+
+const SHORT_WINDOW: usize = 20;
+const LONG_WINDOW: usize = 60;
+pub const PICK7_LARGE_PRESET_TICKETS: usize = 792;
+
+pub(super) struct PoolRanking {
+    pub name: &'static str,
+    pub version: &'static str,
+    pub sample_size: usize,
+    pub order: Vec<String>,
+    pub numbers: Vec<(u8, String)>,
+    pub capped: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct NumberStats {
+    recent: usize,
+    long: usize,
+    missing: usize,
+    tie: u64,
+}
+
+struct HistoryStats {
+    numbers: [NumberStats; 81],
+    latest: [bool; 81],
+    sample_size: usize,
+}
+
+impl HistoryStats {
+    fn new(request: &Request<'_>) -> Self {
+        let sample_size = request.history.len().min(LONG_WINDOW);
+        let mut rng = request.rng("structured-ranking");
+        let mut numbers = std::array::from_fn(|_| NumberStats {
+            missing: sample_size,
+            tie: rng.next(),
+            ..NumberStats::default()
+        });
+        let mut latest = [false; 81];
+        for (age, draw) in request.history.iter().rev().take(LONG_WINDOW).enumerate() {
+            for &number in &draw.main {
+                let entry = &mut numbers[usize::from(number)];
+                entry.recent += usize::from(age < SHORT_WINDOW);
+                entry.long += 1;
+                entry.missing = entry.missing.min(age);
+                latest[usize::from(number)] |= age == 0;
+            }
+        }
+        Self {
+            numbers,
+            latest,
+            sample_size,
+        }
+    }
+
+    fn ranked(&self, score: impl Fn(NumberStats) -> (usize, usize)) -> Vec<u8> {
+        let mut values: Vec<u8> = (1..=80).collect();
+        values.sort_by_key(|&number| {
+            let stats = self.numbers[usize::from(number)];
+            (Reverse(score(stats)), stats.tie)
+        });
+        values
+    }
+}
+
+pub(super) fn banker_reference(request: &Request<'_>) -> Plan {
+    let stats = HistoryStats::new(request);
+    let rows = stats
+        .ranked(|row| (row.recent, row.long))
+        .into_iter()
+        .enumerate()
+        .map(|(index, number)| Candidate {
+            number,
+            rank: index + 1,
+            occurrences: stats.numbers[usize::from(number)].recent,
+        })
+        .collect();
+    request.plan(
+        "近期开奖频次",
+        "pool-rotation-v1",
+        vec![],
+        vec![],
+        vec![],
+        Trace {
+            main_ranks: rows,
+            sample_size: Some(stats.sample_size.min(SHORT_WINDOW)),
+            ..Trace::default()
+        },
+    )
+}
+
+pub(super) fn structured_ranking(
+    request: &Request<'_>,
+    total: usize,
+    bankers: usize,
+) -> PoolRanking {
+    let stats = HistoryStats::new(request);
+    let recent = stats.ranked(|row| (row.recent, row.long));
+    let long = stats.ranked(|row| (row.long, row.recent));
+    let omission = stats.ranked(|row| (row.missing, row.long));
+    let challenger = request.role == Role::Challenger;
+    let latest_limit = (total.div_ceil(4) + 2)
+        .max(total.saturating_sub(60))
+        .min(total)
+        .min(20);
+    let mut selected = Vec::with_capacity(80);
+    let mut taken = [false; 81];
+    let mut latest_taken = 0;
+    let mut pick = |ranking: &[u8], source: &str| {
+        let (rank, &number) = ranking
+            .iter()
+            .enumerate()
+            .find(|&(_, &number)| {
+                let i = usize::from(number);
+                !taken[i] && (!stats.latest[i] || latest_taken < latest_limit)
+            })
+            .expect("legal pool size leaves an eligible lottery number");
+        let i = usize::from(number);
+        taken[i] = true;
+        latest_taken += usize::from(stats.latest[i]);
+        let row = stats.numbers[i];
+        selected.push((
+            number,
+            format!(
+                "{source}第 {} 名。近 {} 期出现 {} 次，近 {} 期出现 {} 次，当前遗漏 {} 期。",
+                rank + 1,
+                stats.sample_size.min(SHORT_WINDOW),
+                row.recent,
+                stats.sample_size,
+                row.long,
+                row.missing
+            ),
+        ));
+    };
+    let (bank_rank, bank_label) = if challenger {
+        (&long, "长期频次")
+    } else {
+        (&recent, "近期频次")
+    };
+    for _ in 0..bankers {
+        pick(bank_rank, bank_label);
+    }
+    let sources = [
+        (&recent, "近期频次"),
+        (&long, "长期频次"),
+        (&omission, "遗漏"),
+    ];
+    let offset = request.rng("structured-rotation").index(sources.len());
+    for step in 0..total - bankers {
+        let (rank, label) = if challenger {
+            (bank_rank, bank_label)
+        } else {
+            sources[(step + offset) % sources.len()]
+        };
+        pick(rank, label);
+    }
+    // Keep the remainder available for archive diagnostics, after the selected pool.
+    let capped = if latest_taken == latest_limit {
+        (1..=80)
+            .filter(|&number| stats.latest[usize::from(number)] && !taken[usize::from(number)])
+            .collect()
+    } else {
+        vec![]
+    };
+    selected.extend(
+        recent
+            .iter()
+            .copied()
+            .filter(|&number| !taken[usize::from(number)])
+            .map(|number| (number, String::new())),
+    );
+    let first = if challenger {
+        "按近期历史中的长期频次依次选入号码。".into()
+    } else {
+        format!(
+            "按近期频次、长期频次和遗漏轮流取未入池号码，本期从{}开始。",
+            sources[offset].1
+        )
+    };
+    let mut order = vec![format!(
+        "统计近 {SHORT_WINDOW} 期、近 {LONG_WINDOW} 期出现次数和当前遗漏。频次同分比较另一窗口，遗漏同分比较长期频次，仍同分由期次种子排序。"
+    )];
+    if bankers > 0 {
+        order.push(format!("先按{bank_label}选 {bankers} 个胆码，再补齐拖码。"));
+    }
+    order.extend([
+        first,
+        format!("全池最多保留 {latest_limit} 个上期开奖号码。达到上限后跳过其余上期号码。"),
+    ]);
+    PoolRanking {
+        name: if challenger {
+            "长期频次号码池"
+        } else {
+            "多排序轮选号码池"
+        },
+        version: if challenger {
+            "pool-frequency-v1"
+        } else {
+            "pool-rotation-v1"
+        },
+        sample_size: stats.sample_size,
+        order,
+        numbers: selected,
+        capped,
+    }
+}
 
 pub fn generate(request: &Request<'_>) -> Plan {
     let count: usize = request.play[4..].parse().unwrap();
@@ -116,4 +322,106 @@ pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {
     });
     add_spread_diagnosis(&mut diagnoses, plan, draw);
     diagnoses
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        domain::{Form, Game},
+        games::forms::{generate_form, sizing::budgets},
+    };
+
+    #[test]
+    fn structured_pools_use_prior_draws_and_limit_latest_overlap() -> anyhow::Result<()> {
+        let history = |offset: u8| Draw {
+            game: Game::Kl8,
+            issue: "2026320".into(),
+            date: "2026-11-30".parse().unwrap(),
+            main: (1 + offset..=20 + offset).collect(),
+            extra: vec![],
+            special: None,
+            prizes: Default::default(),
+            pool: None,
+            source: "fixture".into(),
+        };
+        let first = history(0);
+        let second = history(20);
+        let base = Request {
+            game: Game::Kl8,
+            issue: "2026321",
+            play: "pick10",
+            count: 8,
+            role: Role::Primary,
+            sample: 0,
+            history: std::slice::from_ref(&first),
+        };
+        let first_plan = generate_form(&base, Form::Multiple)?;
+        let second_plan = generate_form(
+            &Request {
+                history: std::slice::from_ref(&second),
+                ..base
+            },
+            Form::Multiple,
+        )?;
+        assert_ne!(first_plan.tickets, second_plan.tickets);
+        assert_eq!(
+            first_plan.tickets,
+            generate_form(&base, Form::Multiple)?.tickets
+        );
+        assert_eq!((first_plan.tickets.len(), first_plan.cost), (11, 2200));
+        assert_eq!(
+            overlap(&first_plan.structure.unwrap().zones[0].pool, &first.main),
+            5
+        );
+        assert!(!first_plan.trace.pool_evidence[0].capped.is_empty());
+        assert!(
+            generate_form(
+                &Request {
+                    issue: "2026320",
+                    ..base
+                },
+                Form::Multiple
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pick7_presets_expand_with_two_fixed_numbers_for_every_role() -> anyhow::Result<()> {
+        let tiers = budgets::list(Game::Kl8, "pick7", Form::Dantuo)?;
+        let presets: Vec<_> = tiers
+            .iter()
+            .filter(|tier| tier.option.preset_label.is_some())
+            .collect();
+        assert_eq!(presets.len(), 2);
+        for (tier, (pool, count)) in presets
+            .into_iter()
+            .zip([(10, 252), (12, PICK7_LARGE_PRESET_TICKETS)])
+        {
+            for role in Role::ALL {
+                let request = Request {
+                    game: Game::Kl8,
+                    issue: "2026321",
+                    play: "pick7",
+                    count: 8,
+                    role,
+                    sample: 0,
+                    history: &[],
+                };
+                let plan = tier.resolve(&request)?.generate(&request)?;
+                let zone = &plan.structure.as_ref().unwrap().zones[0];
+                assert_eq!((zone.fixed.len(), zone.pool.len(), zone.take), (2, pool, 5));
+                assert_eq!((plan.tickets.len(), plan.cost), (count, count as u64 * 200));
+                assert!(
+                    plan.tickets
+                        .iter()
+                        .all(|ticket| zone.fixed.iter().all(|banker| ticket.main.contains(banker)))
+                );
+                assert_eq!(plan.tickets.iter().collect::<BTreeSet<_>>().len(), count);
+            }
+        }
+        Ok(())
+    }
 }

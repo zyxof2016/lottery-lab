@@ -279,10 +279,35 @@ fn generate_structured(
     use sizing::adaptive;
 
     let automatic = matches!(sizing, Some((_, SizingMode::Adaptive { .. })));
-    let mut plan = generate(&Request {
+    let reference = Request {
         count: adaptive::REFERENCE_TICKETS,
         ..*request
-    })?;
+    };
+    let ranking = if request.game == Game::Kl8 && request.role != Role::Baseline {
+        reference.validate()?;
+        Some(super::kl8::structured_ranking(
+            request,
+            specs[0].total,
+            specs[0].fixed,
+        ))
+    } else {
+        None
+    };
+    let mut plan = if let Some(ranking) = &ranking {
+        request.plan(
+            ranking.name,
+            ranking.version,
+            vec![],
+            vec![],
+            vec![],
+            Trace {
+                sample_size: Some(ranking.sample_size),
+                ..Trace::default()
+            },
+        )
+    } else {
+        generate(&reference)?
+    };
     let mut rng = request.rng(form.code());
     let mut pool_evidence = Vec::new();
     let zones = specs
@@ -297,7 +322,11 @@ fn generate_structured(
                 }
             };
 
-            if request.role != Role::Baseline {
+            if let Some(ranking) = &ranking {
+                for (number, source) in &ranking.numbers {
+                    add(*number, source);
+                }
+            } else if request.role != Role::Baseline {
                 if automatic && spec.fixed > 0 {
                     for (number, count) in adaptive::rank(&plan, &spec, kind)
                         .into_iter()
@@ -373,6 +402,9 @@ fn generate_structured(
                 label: spec.label.into(),
                 picks,
                 reference,
+                capped: ranking
+                    .as_ref()
+                    .map_or_else(Vec::new, |ranking| ranking.capped.clone()),
             });
             values.sort_unstable();
             pool.sort_unstable();
@@ -416,6 +448,8 @@ fn generate_structured(
     if request.role == Role::Baseline {
         plan.name = "同票型随机对照".into();
         reasons.push("在各号码区或数字位置内均匀选取号码，使用相同票型和注数。".into());
+    } else if let Some(ranking) = &ranking {
+        reasons.extend(ranking.order.iter().skip(1).cloned());
     } else {
         reasons.push(if automatic {
             format!("先按「{}」生成 12 注作为选号参考。", plan.name)
@@ -476,9 +510,15 @@ fn generate_structured(
     plan.cost = count as u64 * each;
     plan.reasons = reasons;
     plan.ticket_reasons = vec![ticket_reason.into(); count];
-    let mut order = selection_order(request.game, request.role, Some(ticket_reason));
+    let mut order = if let Some(ranking) = ranking {
+        let mut steps = ranking.order;
+        steps.push(ticket_reason.into());
+        steps
+    } else {
+        selection_order(request.game, request.role, Some(ticket_reason))
+    };
     if automatic {
-        if request.role != Role::Baseline {
+        if request.role != Role::Baseline && request.game != Game::Kl8 {
             order[0] = if request.game == Game::Ssq {
                 "红球按频次排名取胆码和拖码，同频次顺序由期次种子确定。蓝球按参考票的入选次序取号。"
                     .into()
@@ -735,6 +775,9 @@ pub(super) fn pool_note(plan: &Plan, index: usize, number: u8) -> String {
         .len();
     if plan.role == Role::Baseline {
         return format!("本区按期次种子抽取 {} 个号码，这个号码没有抽到。", distinct);
+    }
+    if evidence.capped.contains(&number) {
+        return "该号码出现在上期开奖，本池的上期号码名额已满。".into();
     }
     match evidence.reference.iter().position(|&n| n == number) {
         Some(index) => format!(

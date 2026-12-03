@@ -94,14 +94,16 @@ function RankedCandidates({ plan }: { plan: Plan }) {
   </details>
 }
 
-export function DiagnosisPanel({ game, result, diagnoses, guide }: { game: Game; result: PlanResult; diagnoses?: Diagnosis[] | null; guide?: PrizeGuide }) {
+export function DiagnosisPanel({ game, plan, result, diagnoses, guide }: { game: Game; plan?: Plan; result: PlanResult; diagnoses?: Diagnosis[] | null; guide?: PrizeGuide }) {
   const rows = diagnoses ?? result.diagnoses
   const separateExtra = game === 'qlc' || Boolean(games[game].extraCount)
+  const kl8Zone = game === 'kl8' ? plan?.structure?.zones[0] : undefined
+  const zeroHits = game === 'kl8' ? result.outcomes.filter(item => item.main === 0 && item.grade).length : 0
   return <section className="panel diagnose">
     <PanelHeading title="命中与未命中原因" action={<span className="feature-icon"><ScanSearch size={18} /></span>} />
     <div className="stats-strip">
-      <div><span>中奖注数</span><strong>{result.wins} 注</strong></div>
-      <div><span>{separateExtra ? '单注命中（主区优先）' : '单注最多命中'}</span><strong>{result.bestMain}{separateExtra ? '＋' + result.bestExtra : ' 个'}</strong></div>
+      <div><span>中奖注数</span><strong>{result.wins} 注</strong>{zeroHits > 0 && <small>含零命奖 {zeroHits} 注</small>}</div>
+      <div><span>{separateExtra ? '单注命中（主区优先）' : '单注最多命中'}</span><strong>{result.bestMain}{separateExtra ? '＋' + result.bestExtra : ' 个'}</strong>{kl8Zone && <small>号码池命中 {result.coveredMain}/{kl8Zone.fixed.length + kl8Zone.pool.length}</small>}</div>
       <div><span>模拟净额</span><strong>{result.prize == null ? '待公布' : money(result.prize - result.cost)}</strong></div>
     </div>
     {rows.length ? <ul className="diagnosis-list">{rows.map((row, i) =>

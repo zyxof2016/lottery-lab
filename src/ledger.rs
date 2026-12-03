@@ -5,6 +5,7 @@ use crate::{
             MAX_RECOMMENDED_TICKETS,
             manual::{self, EntryNumbers, EntrySchema},
         },
+        kl8::PICK7_LARGE_PRESET_TICKETS,
         settle_ticket,
     },
     store::RecordedDraw,
@@ -95,8 +96,12 @@ impl Purchase {
         let tickets = match self.numbers {
             Numbers::Manual { groups } => schema.tickets(game, self.form, groups)?,
             Numbers::Recommendation { tickets } => {
+                let large_preset = game == Game::Kl8
+                    && play == "pick7"
+                    && self.form == Form::Dantuo
+                    && tickets.len() == PICK7_LARGE_PRESET_TICKETS;
                 ensure!(
-                    (1..=MAX_RECOMMENDED_TICKETS).contains(&tickets.len()),
+                    large_preset || (1..=MAX_RECOMMENDED_TICKETS).contains(&tickets.len()),
                     "请选择实际购买的号码。"
                 );
                 let single = manual::schema(game, play, Form::Single)?;

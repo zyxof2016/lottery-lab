@@ -1,6 +1,6 @@
 use super::Selection;
 use crate::{
-    domain::{Plan, StructureKind},
+    domain::{Game, Plan, StructureKind},
     games::forms::{Field, ZoneSpec},
 };
 use std::cmp::Reverse;
@@ -16,6 +16,7 @@ pub(super) struct Decision<'a> {
 
 pub(super) fn choose<'a>(
     shapes: &'a [Selection],
+    game: Game,
     plan: &Plan,
     history_count: usize,
 ) -> Option<Decision<'a>> {
@@ -59,7 +60,9 @@ pub(super) fn choose<'a>(
                 "{label}样本少于 {MIN_HISTORY} 期，本期选 {fixed} 胆 {pool} 拖。同等信号时优先少胆。"
             )
         } else {
-            let basis = if plan.trace.main_ranks.is_empty() {
+            let basis = if game == Game::Kl8 {
+                "主策略近期号码频次"
+            } else if plan.trace.main_ranks.is_empty() {
                 "主策略参考票频次"
             } else {
                 "主策略红球频次"

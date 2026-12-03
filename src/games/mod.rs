@@ -27,6 +27,20 @@ pub struct Request<'a> {
 }
 
 impl Request<'_> {
+    fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!((1..=12).contains(&self.count), "注数应为 1 至 12");
+        anyhow::ensure!(
+            self.game.plays().iter().any(|(id, _)| id == self.play),
+            "该彩种不支持这个玩法"
+        );
+        anyhow::ensure!(
+            self.history
+                .iter()
+                .all(|draw| draw.game == self.game && draw.issue.as_str() < self.issue),
+            "开奖样本跨彩种或超出期次"
+        );
+        Ok(())
+    }
     fn rng(&self, context: &str) -> Random {
         let play = match (self.game, self.play) {
             (Game::Dlt, "add") => "standard",
@@ -64,6 +78,7 @@ impl Request<'_> {
             cost: tickets.len() as u64 * if self.play == "add" { 300 } else { 200 },
             extra_budget: false,
             budget_limits: vec![],
+            preset_label: None,
             tickets,
             reasons,
             ticket_reasons,
@@ -73,22 +88,7 @@ impl Request<'_> {
 }
 
 pub fn generate(request: &Request<'_>) -> anyhow::Result<Plan> {
-    anyhow::ensure!((1..=12).contains(&request.count), "注数应为 1 至 12");
-    anyhow::ensure!(
-        request
-            .game
-            .plays()
-            .iter()
-            .any(|(id, _)| id == request.play),
-        "该彩种不支持这个玩法"
-    );
-    anyhow::ensure!(
-        request
-            .history
-            .iter()
-            .all(|draw| draw.game == request.game && draw.issue.as_str() < request.issue),
-        "开奖样本跨彩种或超出期次"
-    );
+    request.validate()?;
     Ok(match request.game {
         Game::Ssq => ssq::generate(request),
         Game::Dlt => dlt::generate(request),

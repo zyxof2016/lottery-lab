@@ -61,7 +61,7 @@ export function ArchivesPage({ game, overview, version, issue, search, navigate,
     .map(item => item.structure ? { id: item.form, label: item.structure.label } : singleForm) || [singleForm]
   const form = forms.some(item => item.id === preferredForm) ? preferredForm : 'single'
   const frozenPlans = capture?.plans.filter(item => item.play === play && (item.form || 'single') === form && item.role === 'primary') || []
-  const budgets = frozenPlans.map(item => ({ cost: item.cost, ticketCount: item.tickets.length, isDefault: !item.extraBudget, budgetLimits: item.budgetLimits }))
+  const budgets = frozenPlans.map(item => ({ cost: item.cost, ticketCount: item.tickets.length, isDefault: !item.extraBudget, budgetLimits: item.budgetLimits, presetLabel: item.presetLabel }))
   const budget = budgets.find(item => item.cost === preferredCost) || budgets.find(item => item.isDefault)
   const match = (item: { play: string; form: Form; role: Role; cost: number }) => item.play === play && (item.form || 'single') === form && item.role === role && item.cost === budget?.cost
   const plan = capture?.plans.find(match)
@@ -116,7 +116,7 @@ export function ArchivesPage({ game, overview, version, issue, search, navigate,
           {form.startsWith('multiple') && budget && <FrozenBudgetList plans={frozenPlans} selectedCost={budget.cost} onChange={setCost} />}
           {detail.draw && <div className="archive-draw"><div><small>开奖号码 · 修订 {detail.draw.revision}</small><Balls game={game} ticket={detail.draw} /></div><a className="text-button" href={detail.draw.source} target="_blank" rel="noreferrer">官方公告 </a></div>}
           <div className="plan-summary">
-            <span className="feature-icon"><LockKeyhole size={19} /></span><div><strong>{plan.name}</strong><span>{plan.reasons[0]}</span></div>
+            <span className="feature-icon"><LockKeyhole size={19} /></span><div><strong>{[plan.name, plan.presetLabel].filter(Boolean).join(' · ')}</strong><span>{plan.reasons[0]}</span></div>
             <div className="plan-cost"><strong>{money(plan.cost)}</strong><span>模拟成本 · {plan.tickets.length} 注</span>
               {result && <><strong>{money(result.prize)}</strong><span>模拟奖金</span></>}</div>
           </div>
@@ -129,7 +129,7 @@ export function ArchivesPage({ game, overview, version, issue, search, navigate,
           </div>
           <div className="hint hash"><LockKeyhole size={14} />档案摘要 <code>{detail.archive.digest}</code></div>
         </section>
-        {result ? <DiagnosisPanel game={game} result={result} diagnoses={explanation?.diagnoses} guide={detail.guides?.[play]} />
+        {result ? <DiagnosisPanel game={game} plan={plan} result={result} diagnoses={explanation?.diagnoses} guide={detail.guides?.[play]} />
           : <section className="panel"><Empty title={detail.draw ? '档案已排除' : '等待开奖'}>
             {detail.draw && '官方开奖日期对应的截止时间早于档案冻结时间。'}
           </Empty></section>}
@@ -144,28 +144,30 @@ export function ArchivesPage({ game, overview, version, issue, search, navigate,
   </>
 }
 
-export function ReviewPage({ game, overview, version, navigate }: Props) {
-  const [play, setPlay] = useState(games[game].defaultPlay)
-  const [preferredHistory, setHistorical] = useState<boolean>()
+export function ReviewPage({ game, overview, version, navigate, search }: Props & { search: string }) {
+  const params = new URLSearchParams(search)
+  const [play, setPlay] = useState(params.get('play') || (game === 'kl8' ? 'pick10' : games[game].defaultPlay))
+  const [preferredHistory, setHistorical] = useState<boolean | undefined>(params.has('historical') ? params.get('historical') === 'true' : undefined)
   const [preferredLimit, setLimit] = useState<number>()
-  const [preferredForm, setForm] = useState<Form>('single')
-  const [preferredCost, setCost] = useState<number>()
+  const [preferredForm, setForm] = useState<Form>((params.get('form') || (game === 'kl8' ? 'multiple' : 'single')) as Form)
+  const [preferredCost, setCost] = useState<number | undefined>(Number(params.get('cost')) || undefined)
   const [replayIssue, setReplayIssue] = useState<string>()
   const historical = preferredHistory ?? (overview?.archiveCount === 0)
   const limit = preferredLimit ?? (historical ? 50 : 20)
   const forms = formOptions(overview, play)
   const form = forms.some(item => item.id === preferredForm) ? preferredForm : 'single'
   const filters = new URLSearchParams({ game, play, form })
+  const loadingForms = !overview && preferredForm !== 'single'
   const budgets = useRemote<BudgetOption[]>(form !== 'single' ? '/api/archives/budgets?' + filters : null)
-  const budget = budgets.data?.find(item => item.cost === preferredCost) || budgets.data?.find(item => item.isDefault)
+  const budget = budgets.data?.find(item => preferredCost == null ? item.isDefault : item.cost === preferredCost)
   const query = new URLSearchParams(filters)
   query.set('historical', String(historical))
   query.set('limit', String(limit))
   if (budget) query.set('cost', String(budget.cost))
-  const comparison = useRemote<Comparison>(form === 'single' || budget ? '/api/compare?' + query : null, version)
+  const comparison = useRemote<Comparison>(!loadingForms && (form === 'single' || budget) ? '/api/compare?' + query : null, version)
   const result = comparison.data
-  const loading = budgets.loading || comparison.loading
-  const error = budgets.error || comparison.error
+  const loading = loadingForms || budgets.loading || comparison.loading
+  const error = budgets.error || comparison.error || (form !== 'single' && budgets.data && !budget ? '当前票型没有此成本档。' : null)
 
   function archiveTarget(issue: string) {
     const search = new URLSearchParams({ play, form })
@@ -198,7 +200,7 @@ export function ReviewPage({ game, overview, version, navigate }: Props) {
             {!historical && metric.pairedInterval && <div><dt>近似 95% 区间</dt><dd>{money(metric.pairedInterval[0])} 至 {money(metric.pairedInterval[1])}</dd></div>}
           </dl><small>{metric.version}</small>
         </article>)}</div> : <div className="hint"><Info size={16} />{result.mixedVersions ? '存在多个策略版本，请按下方逐期查看。' : '暂时没有三个方案的奖额均已公布的期次。'}</div>}
-        <div className="hint"><Info size={16} /><span>{historical ? '每期只使用该期之前的开奖数据生成方案。此处及下方逐期表展示固定一组随机票。' : '这里只统计开奖前实际冻结的票组。'} {form === 'single' ? '每组票采用相同注数。' : '各组使用同一票型，按实际展开注数计算。'}</span></div>
+        <div className="hint"><Info size={16} /><span>{historical ? '每期只使用该期之前的开奖数据生成方案。此处及下方逐期表展示固定一组随机票。' : '这里只统计开奖前实际冻结的票组。'} {form === 'single' ? '每组票采用相同注数。' : '各组使用同一票型，按实际展开注数计算。'} {game === 'kl8' && Number(play.slice(4)) >= 7 && '见奖率含零命奖，号码池命中可在逐期明细查看。'}</span></div>
       </section>
       <section className="panel data-panel">
         <PanelHeading title="逐期对照" action={<span className="feature-icon neutral"><BarChart3 size={18} /></span>} />
@@ -250,7 +252,7 @@ function ReplayInspection({ game, issue, play, form, budget, limit, version, clo
       {row && <div className="archive-draw"><div><small>实际开奖号码</small><Balls game={game} ticket={row.draw} /></div></div>}
     </div>
     {row ? <>
-      <DiagnosisPanel game={game} result={row.result} guide={row.guide} />
+      <DiagnosisPanel game={game} plan={row.plan} result={row.result} guide={row.guide} />
       <section className="panel full-plan replay-tickets">
         <PanelHeading title="逐注核对" meta={row.plan.name} />
         {row.plan.structure && <StructureSummary game={game} structure={row.plan.structure} />}

@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 const MAX_ARCHIVE_TICKETS: usize = 120;
 const COMPOUND_BUDGET_LIMITS: [Money; 4] = [1_000, 2_000, 5_000, 10_000];
+const KL8_PICK7_PRESETS: [(usize, &str); 2] = [(10, "2 胆 10 拖"), (12, "2 胆 12 拖")];
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +22,8 @@ pub struct BudgetOption {
     pub is_default: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub budget_limits: Vec<Money>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset_label: Option<&'static str>,
 }
 
 pub struct Budget {
@@ -35,13 +38,23 @@ impl Budget {
         let decision = if self.adaptive.is_empty() {
             None
         } else {
-            let primary = generate(&Request {
+            let reference = Request {
                 count: adaptive::REFERENCE_TICKETS,
                 role: Role::Primary,
                 sample: 0,
                 ..*request
-            })?;
-            adaptive::choose(&self.adaptive, &primary, request.history.len())
+            };
+            let primary = if request.game == Game::Kl8 {
+                crate::games::kl8::banker_reference(&reference)
+            } else {
+                generate(&reference)?
+            };
+            adaptive::choose(
+                &self.adaptive,
+                request.game,
+                &primary,
+                request.history.len(),
+            )
         };
         Ok(ResolvedBudget {
             budget: self,
@@ -77,6 +90,7 @@ impl ResolvedBudget<'_> {
             "自动留档成本与展开注数不符"
         );
         plan.budget_limits.clone_from(&budget.option.budget_limits);
+        plan.preset_label = budget.option.preset_label.map(str::to_owned);
         Ok(plan)
     }
 }
@@ -90,6 +104,7 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
                 ticket_count,
                 is_default: selection.is_none(),
                 budget_limits: vec![],
+                preset_label: None,
             },
             selection,
             adaptive: vec![],
@@ -191,6 +206,16 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
                 exact_shapes(game, form, &options, &template, budget.option.ticket_count);
             anyhow::ensure!(!budget.adaptive.is_empty(), "胆拖成本档没有合法的号码规格");
         }
+        if game == Game::Kl8 && play == "pick7" {
+            for (pool, label) in KL8_PICK7_PRESETS {
+                let sizes = [(2, pool)];
+                let (specs, count) = sized_specs(game, form, &options, template.clone(), &sizes)?;
+                let shape = selection(form, &options, specs, &sizes);
+                let mut budget = make_budget(count as usize, Some(shape), options.unit_cost);
+                budget.option.preset_label = Some(label);
+                budgets.push(budget);
+            }
+        }
     }
     budgets.sort_by_key(|budget| budget.option.cost);
     Ok(budgets)
@@ -217,7 +242,11 @@ mod tests {
                     if form == Form::Single {
                         assert_eq!(budgets.len(), 1);
                     } else if form.is_dantuo() {
-                        assert!((2..=3).contains(&budgets.len()), "{game} {play} {form:?}");
+                        let automatic = budgets
+                            .iter()
+                            .filter(|budget| budget.option.preset_label.is_none())
+                            .count();
+                        assert!((2..=3).contains(&automatic), "{game} {play} {form:?}");
                         assert!(
                             budgets
                                 .iter()
@@ -248,7 +277,9 @@ mod tests {
                             .all(|pair| pair[0].option.cost < pair[1].option.cost)
                     );
                     for budget in budgets {
-                        assert!(budget.option.ticket_count <= MAX_ARCHIVE_TICKETS);
+                        if budget.option.preset_label.is_none() {
+                            assert!(budget.option.ticket_count <= MAX_ARCHIVE_TICKETS);
+                        }
                         for role in Role::ALL {
                             let request = Request {
                                 game,
@@ -262,6 +293,7 @@ mod tests {
                             let plan = budget.resolve(&request)?.generate(&request)?;
                             assert_eq!(plan.extra_budget, !budget.option.is_default);
                             assert_eq!(plan.budget_limits, budget.option.budget_limits);
+                            assert_eq!(plan.preset_label.as_deref(), budget.option.preset_label);
                         }
                     }
                 }

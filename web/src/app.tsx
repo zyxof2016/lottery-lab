@@ -32,6 +32,7 @@ function readRoute() {
     game: Object.hasOwn(games, game) ? game as Game : 'ssq' as Game,
     issue: /^\d{5,7}$/.test(issue || '') ? issue : undefined,
     archiveSearch: page === 'archives' && search ? '?' + search : '',
+    reviewSearch: page === 'review' ? search : '',
   }
 }
 
@@ -45,7 +46,7 @@ export function App() {
   const [refreshKey, setRefreshKey] = useState(0)
   const [purchase, setPurchase] = useState<PlanPurchase>()
   const ledger = useLedger()
-  const { game, page, issue, archiveSearch } = route
+  const { game, page, issue, archiveSearch, reviewSearch } = route
 
   useEffect(() => {
     const onHash = () => {
@@ -158,7 +159,7 @@ export function App() {
         {page === 'ledger' && <LedgerPage ledger={ledger} game={game} overview={overview?.games} notice={setToast} />}
         {page === 'trends' && <TrendsPage key={game} game={game} version={version} navigate={navigate} />}
         {page === 'archives' && <ArchivesPage key={game + archiveSearch} game={game} issue={issue} search={archiveSearch} overview={selected} version={version} navigate={navigate} notice={setToast} onPurchase={setPurchase} />}
-        {page === 'review' && <ReviewPage key={game} game={game} overview={selected} version={version} navigate={navigate} />}
+        {page === 'review' && <ReviewPage key={game + reviewSearch} game={game} overview={selected} version={version} navigate={navigate} search={reviewSearch} />}
         <footer className="footnote">彩票实验室 <span /> 方案为模拟记录，走势图用于回顾历史开奖。</footer>
       </main>
     </div>

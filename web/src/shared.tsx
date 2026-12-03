@@ -201,7 +201,7 @@ export function BudgetSelect({ budgets, budget, onChange }: {
   budgets: BudgetOption[]; budget: BudgetOption; onChange: (cost: number) => void
 }) {
   return <label><span>每期成本</span><select aria-label="每期成本" value={budget.cost} onChange={event => onChange(Number(event.target.value))}>
-    {budgets.map(item => <option key={item.cost} value={item.cost}>{money(item.cost)} · {item.ticketCount} 注{item.isDefault ? '（默认）' : ''}{item.budgetLimits?.length ? ' · 上限 ' + item.budgetLimits.map(money).join('/') : ''}</option>)}
+    {budgets.map(item => <option key={item.cost} value={item.cost}>{money(item.cost)} · {item.ticketCount} 注{item.isDefault ? '（默认）' : ''}{item.presetLabel ? ' · ' + item.presetLabel : ''}{item.budgetLimits?.length ? ' · 上限 ' + item.budgetLimits.map(money).join('/') : ''}</option>)}
   </select></label>
 }
 

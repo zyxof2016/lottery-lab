@@ -47,8 +47,9 @@ const digits = (value: unknown): value is number[] =>
   Array.isArray(value) && value.length <= 80 && value.every(n => integer(n) && n <= 80)
 const groups = (value: unknown): value is Numbers[] =>
   Array.isArray(value) && value.length > 0 && value.length <= 7 && value.every(row => object(row) && digits(row.fixed) && digits(row.pool))
-const tickets = (value: unknown): value is Ticket[] =>
-  Array.isArray(value) && value.length > 0 && value.length <= 512 && value.every(row => object(row) && digits(row.main) && digits(row.extra))
+const tickets = (value: unknown, allowLargePreset: boolean): value is Ticket[] =>
+  Array.isArray(value) && value.length > 0 && (value.length <= 512 || (allowLargePreset && value.length === 792)) &&
+  value.every(row => object(row) && digits(row.main) && digits(row.extra))
 
 function validRecord(value: unknown): value is PurchaseRecord {
   if (!object(value) || typeof value.id !== 'string' || !/^[a-f\d-]{36}$/.test(value.id) ||
@@ -74,7 +75,8 @@ function validRecord(value: unknown): value is PurchaseRecord {
     return groups(numbers.groups) && Array.isArray(numbers.labels) && numbers.labels.length === numbers.groups.length &&
       numbers.labels.every(label => typeof label === 'string')
   }
-  if (numbers.kind !== 'recommendation' || !tickets(numbers.tickets) ||
+  const allowLargePreset = value.game === 'kl8' && value.play === 'pick7' && value.form === 'dantuo'
+  if (numbers.kind !== 'recommendation' || !tickets(numbers.tickets, allowLargePreset) ||
     typeof numbers.name !== 'string' || typeof numbers.version !== 'string') return false
   const structure = numbers.structure
   return structure === undefined || (object(structure) && typeof structure.label === 'string' &&

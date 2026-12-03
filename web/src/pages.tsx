@@ -16,9 +16,15 @@ export type Navigate = (page: Page, game?: Game, issue?: string) => void
 type Common = { game: Game; version: string; navigate: Navigate }
 
 type DashboardProps = Common & { selected?: GameOverview; overview?: Overview; now: string }
+const kl8QuickPlans = [
+  { play: 'pick10', form: 'multiple', label: '选十 11 码复式', cost: 2200, tickets: 11 },
+  { play: 'pick7', form: 'dantuo', label: '选七 2 胆 10 拖', cost: 50400, tickets: 252 },
+  { play: 'pick7', form: 'dantuo', label: '选七 2 胆 12 拖', cost: 158400, tickets: 792 },
+] as const
 
 export function Dashboard({ game, selected, overview, now, version, navigate }: DashboardProps) {
-  const preview = useRemote<Preview | null>(selected?.latest ? '/api/preview?game=' + game : null, version)
+  const url = '/api/preview?game=' + game + (game === 'kl8' ? '&play=pick10&form=multiple' : '')
+  const preview = useRemote<Preview | null>(selected?.latest ? url : null, version)
   const history = useRemote<Draw[]>('/api/draws?game=' + game + '&limit=30', version)
   const plan = preview.data?.plan
   const next = selected?.next
@@ -117,10 +123,10 @@ export function TicketRows({ game, plan, result, limit, winning }: { game: Game;
 export function PlanPage({ game, overview, version, navigate, notice, onPurchase }: Common & {
   overview?: GameOverview; notice: (text: string) => void; onPurchase: (selection: PlanPurchase) => void
 }) {
-  const [play, setPlay] = useState(games[game].defaultPlay)
+  const [play, setPlay] = useState(game === 'kl8' ? kl8QuickPlans[0].play : games[game].defaultPlay)
   const [count, setCount] = useState(8)
   const [role, setRole] = useState<Role>('primary')
-  const [preferredForm, setForm] = useState<Form>('single')
+  const [preferredForm, setForm] = useState<Form>(game === 'kl8' ? kl8QuickPlans[0].form : 'single')
   const [customMode, setCustomMode] = useState(false)
   const [selectedSizes, setSelectedSizes] = useState<string>()
   const [preferredCost, setCost] = useState<number>()
@@ -128,11 +134,13 @@ export function PlanPage({ game, overview, version, navigate, notice, onPurchase
   const form = forms.some(item => item.id === preferredForm) ? preferredForm : 'single'
   const custom = form !== 'single' && customMode
   const budgets = useRemote<BudgetOption[]>(form !== 'single' && !custom ? '/api/archives/budgets?' + new URLSearchParams({ game, play, form }) : null)
-  const budget = budgets.data?.find(option => option.cost === preferredCost) || budgets.data?.find(option => option.isDefault)
+  const budget = budgets.data?.find(option => preferredCost == null ? option.isDefault : option.cost === preferredCost)
   const query = new URLSearchParams({ game, play, form, count: String(form === 'single' ? count : 8), role })
   if (custom && selectedSizes) query.set('sizes', selectedSizes)
   if (budget && !budget.isDefault) query.set('cost', String(budget.cost))
-  const resource = useRemote<Preview | null>(custom && !selectedSizes ? null : '/api/preview?' + query, version)
+  const loadingForms = !overview && preferredForm !== 'single'
+  const missingBudget = !custom && form !== 'single' && preferredCost != null && !budget
+  const resource = useRemote<Preview | null>(loadingForms || (custom && !selectedSizes) || missingBudget ? null : '/api/preview?' + query, version)
   const preview = resource.data
   const plan = preview?.plan
   const playLabel = overview && overview.plays.length > 1
@@ -159,6 +167,15 @@ export function PlanPage({ game, overview, version, navigate, notice, onPurchase
 
   return <>
     <PageIntro title="推荐方案" description="选择票型和策略，查看号码池和模拟成本。" game={game} navigate={navigate} page="plan" />
+    {game === 'kl8' && <div className="kl8-presets" role="group" aria-label="快乐8常用规格">
+      {kl8QuickPlans.map((preset, index) => {
+        const active = !custom && play === preset.play && preferredForm === preset.form && (preferredCost ?? kl8QuickPlans[0].cost) === preset.cost
+        return <button type="button" key={preset.cost} className={'panel' + (active ? ' selected' : '')} aria-pressed={active} onClick={() => {
+          setPlay(preset.play); setForm(preset.form); setCost(index === 0 ? undefined : preset.cost)
+          setCustomMode(false); setSelectedSizes(undefined)
+        }}><strong>{preset.label}</strong><small>{preset.tickets} 注 · {money(preset.cost)}</small></button>
+      })}
+    </div>}
     <div className="panel control-strip plan-controls">
       <PlaySelect game={game} options={overview?.plays} value={play} onChange={value => {
         setPlay(value)
@@ -178,7 +195,7 @@ export function PlanPage({ game, overview, version, navigate, notice, onPurchase
       clear={() => setSelectedSizes(undefined)} apply={setSelectedSizes} />}
     {plan && preview ? <div className="detail-grid">
       <section className="panel full-plan">
-        <PanelHeading title={plan.name} meta={['第 ' + preview.issue.issue + ' 期', dateLabel(preview.issue.date) + ' ' + timeLabel(preview.issue.drawAt), playLabel, custom && '自定义个数'].filter(Boolean).join(' · ')} action={<Status type={preview.frozen ? 'frozen' : 'preview'} />} />
+        <PanelHeading title={plan.name} meta={['第 ' + preview.issue.issue + ' 期', dateLabel(preview.issue.date) + ' ' + timeLabel(preview.issue.drawAt), playLabel, plan.presetLabel, custom && '自定义个数'].filter(Boolean).join(' · ')} action={<Status type={preview.frozen ? 'frozen' : 'preview'} />} />
         <div className="stats-strip">
           <div><span>模拟成本</span><strong>{money(plan.cost)}</strong><small>{plan.tickets.length} 注 × {money(plan.cost / plan.tickets.length)}/注</small></div>
           <div><span>{plan.form === 'single' ? '方案注数' : '展开注数'}</span><strong>{plan.tickets.length} 注</strong></div>
@@ -191,6 +208,8 @@ export function PlanPage({ game, overview, version, navigate, notice, onPurchase
           <button type="button" className="secondary" onClick={copy}><Clipboard size={16} />复制票组</button>
           {preview.frozen && <button type="button" className="text-button" onClick={() => navigate('archives', game,
             preview.issue.issue + '?' + new URLSearchParams({ play: plan.play, form: plan.form, cost: String(plan.cost), role: plan.role }))}>查看冻结档案</button>}
+          {game === 'kl8' && !custom && plan.form !== 'single' && <button type="button" className="text-button" onClick={() => navigate('review', game,
+            '?' + new URLSearchParams({ play: plan.play, form: plan.form, cost: String(plan.cost), historical: 'true' }))}>同规格回放</button>}
         </div>
       </section>
       <div className="detail-aside">
@@ -202,7 +221,8 @@ export function PlanPage({ game, overview, version, navigate, notice, onPurchase
           <button type="button" className="text-button" onClick={() => navigate('archives', game)}>浏览留档记录</button>
         </section>
       </div>
-    </div> : (!custom || selectedSizes) && <section className="panel"><Empty title="暂无本期方案" loading={resource.loading} error={resource.error}>可使用「同步开奖」刷新官方数据。</Empty></section>}
+    </div> : (!custom || selectedSizes) && <section className="panel"><Empty title="暂无本期方案" loading={loadingForms || resource.loading || (missingBudget && budgets.loading)}
+      error={resource.error || (missingBudget && !budgets.loading ? budgets.error || '当前票型没有此成本档。' : null)}>可使用「同步开奖」刷新官方数据。</Empty></section>}
   </>
 }
 

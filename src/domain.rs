@@ -307,6 +307,8 @@ pub struct PoolEvidence {
     pub label: String,
     pub picks: Vec<PoolPick>,
     pub reference: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capped: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -355,6 +357,8 @@ pub struct Plan {
     pub extra_budget: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub budget_limits: Vec<Money>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_label: Option<String>,
     pub reasons: Vec<String>,
     pub ticket_reasons: Vec<String>,
     pub trace: Trace,
