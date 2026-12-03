@@ -1,4 +1,4 @@
-use super::{Selection, adaptive, exact_shapes, layout, selection, sized_specs};
+use super::{Selection, adaptive, exact_shapes, layout, manual, selection, sized_specs};
 use crate::{
     domain::{Form, Game, Money, Plan, Role},
     games::{
@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 const MAX_ARCHIVE_TICKETS: usize = 120;
 const COMPOUND_BUDGET_LIMITS: [Money; 4] = [1_000, 2_000, 5_000, 10_000];
-const KL8_PICK7_PRESET: (usize, &str) = (10, "2 胆 10 拖");
+const KL8_EXTRA_COMPOUND_LIMITS: [Money; 3] = [20_000, 50_000, forms::MAX_RECOMMENDED_COST];
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,8 +22,6 @@ pub struct BudgetOption {
     pub is_default: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub budget_limits: Vec<Money>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preset_label: Option<&'static str>,
 }
 
 pub struct Budget {
@@ -90,7 +88,6 @@ impl ResolvedBudget<'_> {
             "自动留档成本与展开注数不符"
         );
         plan.budget_limits.clone_from(&budget.option.budget_limits);
-        plan.preset_label = budget.option.preset_label.map(str::to_owned);
         Ok(plan)
     }
 }
@@ -104,7 +101,6 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
                 ticket_count,
                 is_default: selection.is_none(),
                 budget_limits: vec![],
-                preset_label: None,
             },
             selection,
             adaptive: vec![],
@@ -178,10 +174,23 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
         budgets.push(make_budget(count, chosen, options.unit_cost));
     }
     if form.is_multiple() {
-        for limit in COMPOUND_BUDGET_LIMITS {
+        for limit in compound_limits(game) {
             let max_tickets = (limit / options.unit_cost) as usize;
+            let ticket_range = if game == Game::Kl8 {
+                let zone = &options.zones[0];
+                let Some(tickets) = (zone.total_min..=zone.total_max)
+                    .map(|pool| manual::combinations(pool, zone.width))
+                    .take_while(|&tickets| tickets <= max_tickets as u128)
+                    .last()
+                else {
+                    continue;
+                };
+                tickets as usize..=tickets as usize
+            } else {
+                1..=max_tickets
+            };
             // Shapes can span more than one number zone, even when a cheaper old tier exists.
-            for tickets in (1..=max_tickets).rev() {
+            for tickets in ticket_range.rev() {
                 if let Some(budget) = budgets
                     .iter_mut()
                     .find(|budget| budget.option.ticket_count == tickets)
@@ -206,19 +215,21 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
                 exact_shapes(game, form, &options, &template, budget.option.ticket_count);
             anyhow::ensure!(!budget.adaptive.is_empty(), "胆拖成本档没有合法的号码规格");
         }
-        if game == Game::Kl8 && play == "pick7" {
-            let (pool, label) = KL8_PICK7_PRESET;
-            let sizes = [(2, pool)];
-            let (specs, count) = sized_specs(game, form, &options, template, &sizes)?;
-            let shape = selection(form, &options, specs, &sizes);
-            let mut budget = make_budget(count as usize, Some(shape), options.unit_cost);
-            budget.option.preset_label = Some(label);
-            budgets.push(budget);
-        }
     }
     budgets.retain(|budget| budget.option.cost <= forms::MAX_RECOMMENDED_COST);
     budgets.sort_by_key(|budget| budget.option.cost);
     Ok(budgets)
+}
+
+fn compound_limits(game: Game) -> impl Iterator<Item = Money> {
+    let extra = if game == Game::Kl8 {
+        &KL8_EXTRA_COMPOUND_LIMITS[..]
+    } else {
+        &[]
+    };
+    COMPOUND_BUDGET_LIMITS
+        .into_iter()
+        .chain(extra.iter().copied())
 }
 
 #[cfg(test)]
@@ -242,19 +253,18 @@ mod tests {
                     if form == Form::Single {
                         assert_eq!(budgets.len(), 1);
                     } else if form.is_dantuo() {
-                        let automatic = budgets
-                            .iter()
-                            .filter(|budget| budget.option.preset_label.is_none())
-                            .count();
-                        assert!((2..=3).contains(&automatic), "{game} {play} {form:?}");
+                        assert!((2..=3).contains(&budgets.len()), "{game} {play} {form:?}");
                         assert!(
                             budgets
                                 .iter()
                                 .all(|budget| budget.option.budget_limits.is_empty())
                         );
                     } else {
-                        assert!((2..=7).contains(&budgets.len()), "{game} {play} {form:?}");
-                        for limit in COMPOUND_BUDGET_LIMITS {
+                        assert!(
+                            (2..=3 + compound_limits(game).count()).contains(&budgets.len()),
+                            "{game} {play} {form:?}"
+                        );
+                        for limit in compound_limits(game) {
                             let fitting = budgets
                                 .iter()
                                 .filter(|budget| budget.option.cost <= limit)
@@ -278,7 +288,7 @@ mod tests {
                     );
                     for budget in budgets {
                         assert!(budget.option.cost <= forms::MAX_RECOMMENDED_COST);
-                        if budget.option.preset_label.is_none() {
+                        if game != Game::Kl8 || !form.is_multiple() {
                             assert!(budget.option.ticket_count <= MAX_ARCHIVE_TICKETS);
                         }
                         for role in Role::ALL {
@@ -294,7 +304,7 @@ mod tests {
                             let plan = budget.resolve(&request)?.generate(&request)?;
                             assert_eq!(plan.extra_budget, !budget.option.is_default);
                             assert_eq!(plan.budget_limits, budget.option.budget_limits);
-                            assert_eq!(plan.preset_label.as_deref(), budget.option.preset_label);
+                            assert!(plan.preset_label.is_none());
                         }
                     }
                 }
@@ -327,7 +337,20 @@ mod tests {
         );
         assert_eq!(
             capped(Game::Kl8, "pick10", Form::Multiple)?,
-            BTreeMap::from([(5000, 2200), (10_000, 2200)])
+            BTreeMap::from([
+                (5000, 2200),
+                (10_000, 2200),
+                (20_000, 13_200),
+                (50_000, 13_200),
+                (100_000, 57_200)
+            ])
+        );
+        assert_eq!(
+            capped(Game::Kl8, "pick3", Form::Multiple)?
+                .range(20_000..)
+                .map(|(&limit, &cost)| (limit, cost))
+                .collect::<Vec<_>>(),
+            vec![(20_000, 16_800), (50_000, 44_000), (100_000, 91_000)]
         );
         assert_eq!(
             capped(Game::Dlt, "add", Form::MultipleBoth)?,

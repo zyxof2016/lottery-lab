@@ -389,36 +389,15 @@ mod tests {
     }
 
     #[test]
-    fn pick7_preset_expands_with_two_fixed_numbers_for_every_role() -> anyhow::Result<()> {
+    fn pick7_frozen_budgets_follow_regular_dantuo_tiers() -> anyhow::Result<()> {
         let tiers = budgets::list(Game::Kl8, "pick7", Form::Dantuo)?;
-        let presets: Vec<_> = tiers
-            .iter()
-            .filter(|tier| tier.option.preset_label.is_some())
-            .collect();
-        assert_eq!(presets.len(), 1);
-        for tier in presets {
-            for role in Role::ALL {
-                let request = Request {
-                    game: Game::Kl8,
-                    issue: "2026321",
-                    play: "pick7",
-                    count: 8,
-                    role,
-                    sample: 0,
-                    history: &[],
-                };
-                let plan = tier.resolve(&request)?.generate(&request)?;
-                let zone = &plan.structure.as_ref().unwrap().zones[0];
-                assert_eq!((zone.fixed.len(), zone.pool.len(), zone.take), (2, 10, 5));
-                assert_eq!((plan.tickets.len(), plan.cost), (252, 50_400));
-                assert!(
-                    plan.tickets
-                        .iter()
-                        .all(|ticket| zone.fixed.iter().all(|banker| ticket.main.contains(banker)))
-                );
-                assert_eq!(plan.tickets.iter().collect::<BTreeSet<_>>().len(), 252);
-            }
-        }
+        assert_eq!(
+            tiers
+                .iter()
+                .map(|tier| tier.option.cost)
+                .collect::<Vec<_>>(),
+            vec![400, 1000, 3200]
+        );
         Ok(())
     }
 }
