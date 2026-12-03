@@ -297,10 +297,6 @@ details[open] > summary .ticket-chevron, details[open] > summary > svg:last-chil
 .game-tabs button .game-mark { width: 24px; height: 24px; border-radius: 7px; font-size: 10px; }
 .game-tabs button.selected, .game-tabs button:hover { color: var(--accent-dark); border-color: #c5b8f7; background: #faf8ff; }
 .control-strip { margin-bottom: 16px; padding: 13px 18px; display: flex; flex-wrap: wrap; gap: 14px 25px; }
-.kl8-presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 8px; margin-bottom: 12px; }
-.kl8-presets button { display: grid; text-align: left; padding: 9px 12px; gap: 4px; color: var(--ink); }
-.kl8-presets button.selected { border-color: #c9bafa; background: #f4efff; color: var(--accent-dark); }
-.kl8-presets small { color: var(--muted); }
 .control-strip > *, .archive-setting label { display: grid; align-content: start; gap: 6px; }
 .control-strip > * > span, .archive-setting label span { color: var(--muted); font-weight: 650; font-size: 13px; }
 select {

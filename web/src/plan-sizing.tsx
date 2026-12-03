@@ -7,7 +7,7 @@ type Zone = {
   label: string; range: number; totalMin: number; totalMax: number
   fixedMin: number; fixedMax: number; defaultFixed: number; defaultPool: number; width: number
 }
-type Sizing = { label: string; kind: TicketStructure['kind']; zones: Zone[]; unitCost: number; maxTickets: number }
+type Sizing = { label: string; kind: TicketStructure['kind']; zones: Zone[]; unitCost: number; maxTickets: number; maxCost: number }
 type Size = { fixed: string; pool: string }
 
 function combinations(pool: number, width: number) {
@@ -51,7 +51,7 @@ function quote(config: Sizing, game: Game, form: Form, edits: Size[]) {
     }
   }
   if (count > config.maxTickets) {
-    return { error: '会展开 ' + count.toLocaleString('zh-CN') + ' 注，超过单次推荐 ' + config.maxTickets + ' 注的上限。请减少号码个数。' }
+    return { error: '会展开 ' + count.toLocaleString('zh-CN') + ' 注，预计 ' + money(count * config.unitCost) + '，超出单方案 ' + money(config.maxCost) + ' 上限。请减少号码个数。' }
   }
   return { count }
 }
@@ -64,7 +64,7 @@ export function PlanSizing({ game, play, form, generating, clear, apply }: {
   const options = useRemote<Sizing>('/api/preview/sizing?' + new URLSearchParams({ game, play, form }))
   const [draft, setDraft] = useState<Size[]>()
   return <section className="panel plan-sizing" aria-label="自定义号码个数">
-    <PanelHeading title="自定义号码个数" meta={options.data?.label} />
+    <PanelHeading title="自定义号码个数" meta={options.data && options.data.label + ' · 成本上限 ' + money(options.data.maxCost)} />
     {options.data ? <SizeEditor config={options.data} game={game} form={form} generating={generating} draft={draft}
       update={value => { setDraft(value); clear() }} apply={apply} /> :
       <Empty title="暂无可选数量" loading={options.loading} error={options.error} />}

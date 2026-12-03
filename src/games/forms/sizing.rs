@@ -1,4 +1,4 @@
-use super::{MAX_RECOMMENDED_TICKETS, ZoneSpec, manual, template};
+use super::{MAX_RECOMMENDED_COST, MAX_RECOMMENDED_TICKETS, ZoneSpec, manual, template};
 use crate::domain::{Form, Game, StructureKind};
 use anyhow::{Context, ensure};
 use serde::Serialize;
@@ -14,6 +14,7 @@ pub struct SizingOptions {
     zones: Vec<ZoneOptions>,
     unit_cost: u64,
     max_tickets: usize,
+    max_cost: u64,
 }
 
 #[derive(Serialize)]
@@ -67,7 +68,9 @@ fn layout(game: Game, play: &str, form: Form) -> anyhow::Result<(SizingOptions, 
             kind,
             zones,
             unit_cost: schema.unit_cost,
-            max_tickets: MAX_RECOMMENDED_TICKETS,
+            max_tickets: MAX_RECOMMENDED_TICKETS
+                .min((MAX_RECOMMENDED_COST / schema.unit_cost) as usize),
+            max_cost: MAX_RECOMMENDED_COST,
         },
         specs,
     ))
@@ -92,8 +95,9 @@ pub fn prepare(game: Game, play: &str, form: Form, input: &str) -> anyhow::Resul
 
     let (specs, ticket_count) = sized_specs(game, form, &options, specs, &sizes)?;
     ensure!(
-        ticket_count <= MAX_RECOMMENDED_TICKETS as u128,
-        "会展开 {ticket_count} 注，超过单次推荐 {MAX_RECOMMENDED_TICKETS} 注的上限。请减少号码个数。"
+        ticket_count <= options.max_tickets as u128,
+        "会展开 {ticket_count} 注，超过单方案 {} 元的推荐上限。请减少号码个数。",
+        options.max_cost / 100
     );
     Ok(selection(form, &options, specs, &sizes))
 }
@@ -387,8 +391,20 @@ mod tests {
                 .err()
                 .unwrap()
                 .to_string()
-                .contains("512")
+                .contains("1000")
         );
         assert!(prepare(Game::Pl3, "group3", Form::Dantuo, "1:1").is_err());
+    }
+
+    #[test]
+    fn recommendation_cap_is_based_on_cost_including_dlt_addition() {
+        let within = "0:10,0:10,0:5,0:1,0:1";
+        let above = "0:10,0:10,0:6,0:1,0:1";
+        assert!(prepare(Game::Pl5, "standard", Form::Multiple, within).is_ok());
+        assert!(prepare(Game::Pl5, "standard", Form::Multiple, above).is_err());
+        assert!(prepare(Game::Dlt, "add", Form::DantuoBoth, "4:30,1:11").is_ok());
+        assert!(prepare(Game::Dlt, "add", Form::DantuoBoth, "4:31,1:11").is_err());
+        assert!(prepare(Game::Dlt, "standard", Form::DantuoBoth, "4:31,1:11").is_ok());
+        assert!(prepare(Game::Kl8, "pick7", Form::Dantuo, "2:12").is_err());
     }
 }

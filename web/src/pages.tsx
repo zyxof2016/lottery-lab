@@ -16,15 +16,9 @@ export type Navigate = (page: Page, game?: Game, issue?: string) => void
 type Common = { game: Game; version: string; navigate: Navigate }
 
 type DashboardProps = Common & { selected?: GameOverview; overview?: Overview; now: string }
-const kl8QuickPlans = [
-  { play: 'pick10', form: 'multiple', label: '选十 11 码复式', cost: 2200, tickets: 11 },
-  { play: 'pick7', form: 'dantuo', label: '选七 2 胆 10 拖', cost: 50400, tickets: 252 },
-  { play: 'pick7', form: 'dantuo', label: '选七 2 胆 12 拖', cost: 158400, tickets: 792 },
-] as const
 
 export function Dashboard({ game, selected, overview, now, version, navigate }: DashboardProps) {
-  const url = '/api/preview?game=' + game + (game === 'kl8' ? '&play=pick10&form=multiple' : '')
-  const preview = useRemote<Preview | null>(selected?.latest ? url : null, version)
+  const preview = useRemote<Preview | null>(selected?.latest ? '/api/preview?game=' + game : null, version)
   const history = useRemote<Draw[]>('/api/draws?game=' + game + '&limit=30', version)
   const plan = preview.data?.plan
   const next = selected?.next
@@ -123,10 +117,10 @@ export function TicketRows({ game, plan, result, limit, winning }: { game: Game;
 export function PlanPage({ game, overview, version, navigate, notice, onPurchase }: Common & {
   overview?: GameOverview; notice: (text: string) => void; onPurchase: (selection: PlanPurchase) => void
 }) {
-  const [play, setPlay] = useState(game === 'kl8' ? kl8QuickPlans[0].play : games[game].defaultPlay)
+  const [play, setPlay] = useState(games[game].defaultPlay)
   const [count, setCount] = useState(8)
   const [role, setRole] = useState<Role>('primary')
-  const [preferredForm, setForm] = useState<Form>(game === 'kl8' ? kl8QuickPlans[0].form : 'single')
+  const [preferredForm, setForm] = useState<Form>('single')
   const [customMode, setCustomMode] = useState(false)
   const [selectedSizes, setSelectedSizes] = useState<string>()
   const [preferredCost, setCost] = useState<number>()
@@ -167,15 +161,6 @@ export function PlanPage({ game, overview, version, navigate, notice, onPurchase
 
   return <>
     <PageIntro title="推荐方案" description="选择票型和策略，查看号码池和模拟成本。" game={game} navigate={navigate} page="plan" />
-    {game === 'kl8' && <div className="kl8-presets" role="group" aria-label="快乐8常用规格">
-      {kl8QuickPlans.map((preset, index) => {
-        const active = !custom && play === preset.play && preferredForm === preset.form && (preferredCost ?? kl8QuickPlans[0].cost) === preset.cost
-        return <button type="button" key={preset.cost} className={'panel' + (active ? ' selected' : '')} aria-pressed={active} onClick={() => {
-          setPlay(preset.play); setForm(preset.form); setCost(index === 0 ? undefined : preset.cost)
-          setCustomMode(false); setSelectedSizes(undefined)
-        }}><strong>{preset.label}</strong><small>{preset.tickets} 注 · {money(preset.cost)}</small></button>
-      })}
-    </div>}
     <div className="panel control-strip plan-controls">
       <PlaySelect game={game} options={overview?.plays} value={play} onChange={value => {
         setPlay(value)
@@ -208,7 +193,7 @@ export function PlanPage({ game, overview, version, navigate, notice, onPurchase
           <button type="button" className="secondary" onClick={copy}><Clipboard size={16} />复制票组</button>
           {preview.frozen && <button type="button" className="text-button" onClick={() => navigate('archives', game,
             preview.issue.issue + '?' + new URLSearchParams({ play: plan.play, form: plan.form, cost: String(plan.cost), role: plan.role }))}>查看冻结档案</button>}
-          {game === 'kl8' && !custom && plan.form !== 'single' && <button type="button" className="text-button" onClick={() => navigate('review', game,
+          {game === 'kl8' && !custom && (plan.form !== 'single' || plan.tickets.length === 8) && <button type="button" className="text-button" onClick={() => navigate('review', game,
             '?' + new URLSearchParams({ play: plan.play, form: plan.form, cost: String(plan.cost), historical: 'true' }))}>同规格回放</button>}
         </div>
       </section>

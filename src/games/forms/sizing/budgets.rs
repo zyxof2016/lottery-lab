@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 const MAX_ARCHIVE_TICKETS: usize = 120;
 const COMPOUND_BUDGET_LIMITS: [Money; 4] = [1_000, 2_000, 5_000, 10_000];
-const KL8_PICK7_PRESETS: [(usize, &str); 2] = [(10, "2 胆 10 拖"), (12, "2 胆 12 拖")];
+const KL8_PICK7_PRESET: (usize, &str) = (10, "2 胆 10 拖");
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -207,16 +207,16 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
             anyhow::ensure!(!budget.adaptive.is_empty(), "胆拖成本档没有合法的号码规格");
         }
         if game == Game::Kl8 && play == "pick7" {
-            for (pool, label) in KL8_PICK7_PRESETS {
-                let sizes = [(2, pool)];
-                let (specs, count) = sized_specs(game, form, &options, template.clone(), &sizes)?;
-                let shape = selection(form, &options, specs, &sizes);
-                let mut budget = make_budget(count as usize, Some(shape), options.unit_cost);
-                budget.option.preset_label = Some(label);
-                budgets.push(budget);
-            }
+            let (pool, label) = KL8_PICK7_PRESET;
+            let sizes = [(2, pool)];
+            let (specs, count) = sized_specs(game, form, &options, template, &sizes)?;
+            let shape = selection(form, &options, specs, &sizes);
+            let mut budget = make_budget(count as usize, Some(shape), options.unit_cost);
+            budget.option.preset_label = Some(label);
+            budgets.push(budget);
         }
     }
+    budgets.retain(|budget| budget.option.cost <= forms::MAX_RECOMMENDED_COST);
     budgets.sort_by_key(|budget| budget.option.cost);
     Ok(budgets)
 }
@@ -277,6 +277,7 @@ mod tests {
                             .all(|pair| pair[0].option.cost < pair[1].option.cost)
                     );
                     for budget in budgets {
+                        assert!(budget.option.cost <= forms::MAX_RECOMMENDED_COST);
                         if budget.option.preset_label.is_none() {
                             assert!(budget.option.ticket_count <= MAX_ARCHIVE_TICKETS);
                         }

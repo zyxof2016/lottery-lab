@@ -146,10 +146,10 @@ export function ArchivesPage({ game, overview, version, issue, search, navigate,
 
 export function ReviewPage({ game, overview, version, navigate, search }: Props & { search: string }) {
   const params = new URLSearchParams(search)
-  const [play, setPlay] = useState(params.get('play') || (game === 'kl8' ? 'pick10' : games[game].defaultPlay))
+  const [play, setPlay] = useState(params.get('play') || games[game].defaultPlay)
   const [preferredHistory, setHistorical] = useState<boolean | undefined>(params.has('historical') ? params.get('historical') === 'true' : undefined)
   const [preferredLimit, setLimit] = useState<number>()
-  const [preferredForm, setForm] = useState<Form>((params.get('form') || (game === 'kl8' ? 'multiple' : 'single')) as Form)
+  const [preferredForm, setForm] = useState<Form>((params.get('form') || 'single') as Form)
   const [preferredCost, setCost] = useState<number | undefined>(Number(params.get('cost')) || undefined)
   const [replayIssue, setReplayIssue] = useState<string>()
   const historical = preferredHistory ?? (overview?.archiveCount === 0)
@@ -196,6 +196,10 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
           <div className="metric-role"><i className={metric.role} />{roleLabels[metric.role]}</div><h3>{money(metric.prize - metric.cost)}</h3>
           <span>累计模拟净额 · {metric.winIssues}/{metric.draws} 期见奖</span>
           <dl><div><dt>成本</dt><dd>{money(metric.cost)}</dd></div><div><dt>奖金</dt><dd>{money(metric.prize)}</dd></div>
+            <div><dt>回本期数</dt><dd>{metric.breakEvenIssues}/{metric.draws}</dd></div>
+            {game === 'kl8' && Number(play.slice(4)) >= 7 && <div><dt>有正向命中奖的期数</dt><dd>{metric.positiveWinIssues}/{metric.draws}</dd></div>}
+            {metric.largestPeriodPrize && <div><dt>单期最高奖金 · {metric.largestPeriodPrize.issue}</dt><dd>{money(metric.largestPeriodPrize.prize)}</dd></div>}
+            {metric.largestTicketPrize && <div><dt>单注最高奖金 · {metric.largestTicketPrize.issue}</dt><dd>{money(metric.largestTicketPrize.prize)}</dd></div>}
             {!historical && metric.pairedMeanDelta != null && <div><dt>每期较随机净额差</dt><dd>{money(metric.pairedMeanDelta)}</dd></div>}
             {!historical && metric.pairedInterval && <div><dt>近似 95% 区间</dt><dd>{money(metric.pairedInterval[0])} 至 {money(metric.pairedInterval[1])}</dd></div>}
           </dl><small>{metric.version}</small>

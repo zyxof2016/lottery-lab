@@ -159,6 +159,10 @@ export type Comparison = {
     version: string
     draws: number
     winIssues: number
+    positiveWinIssues: number
+    breakEvenIssues: number
+    largestPeriodPrize: { issue: string; prize: number } | null
+    largestTicketPrize: { issue: string; prize: number } | null
     cost: number
     prize: number
     pairedMeanDelta: number | null

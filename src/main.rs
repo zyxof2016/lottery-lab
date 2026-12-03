@@ -280,6 +280,18 @@ async fn preview(State(lab): State<Arc<Lab>>, Query(query): Query<PlanQuery>) ->
             "所选玩法不支持这个票型。".into(),
         ));
     }
+    if query
+        .cost
+        .is_some_and(|cost| cost > games::forms::MAX_RECOMMENDED_COST)
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "单个推荐方案的总成本上限为 {} 元。",
+                games::forms::MAX_RECOMMENDED_COST / 100
+            ),
+        ));
+    }
     if query.cost.is_some() && (query.sizes.is_some() || form == Form::Single) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,

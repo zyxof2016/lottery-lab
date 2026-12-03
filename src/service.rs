@@ -630,6 +630,19 @@ impl ComparisonRow {
                     role: result.role,
                     version: result.version,
                     wins: result.wins,
+                    positive_wins: result
+                        .outcomes
+                        .iter()
+                        .filter(|outcome| {
+                            outcome.grade.is_some() && outcome.main + outcome.extra > 0
+                        })
+                        .count(),
+                    largest_ticket_prize: result
+                        .outcomes
+                        .iter()
+                        .filter_map(|outcome| outcome.prize)
+                        .max()
+                        .filter(|&prize| prize > 0),
                     cost: result.cost,
                     prize: result.prize,
                     best_main: result.best_main,
@@ -646,6 +659,8 @@ struct ComparisonValue {
     role: Role,
     version: String,
     wins: usize,
+    positive_wins: usize,
+    largest_ticket_prize: Option<Money>,
     cost: u64,
     prize: Option<u64>,
     best_main: usize,
@@ -659,10 +674,20 @@ struct ComparisonMetrics {
     version: String,
     draws: usize,
     win_issues: usize,
+    positive_win_issues: usize,
+    break_even_issues: usize,
+    largest_period_prize: Option<PrizePeak>,
+    largest_ticket_prize: Option<PrizePeak>,
     cost: u64,
     prize: u64,
     paired_mean_delta: Option<f64>,
     paired_interval: Option<[f64; 2]>,
+}
+
+#[derive(Serialize)]
+struct PrizePeak {
+    issue: String,
+    prize: Money,
 }
 
 fn summarize(rows: &[ComparisonRow]) -> Vec<ComparisonMetrics> {
@@ -707,11 +732,36 @@ fn summarize(rows: &[ComparisonRow]) -> Vec<ComparisonMetrics> {
                 cost: values.iter().map(|value| value.cost).sum(),
                 prize: values.iter().map(|value| value.prize.unwrap()).sum(),
                 win_issues: values.iter().filter(|value| value.wins > 0).count(),
+                positive_win_issues: values
+                    .iter()
+                    .filter(|value| value.positive_wins > 0)
+                    .count(),
+                break_even_issues: values
+                    .iter()
+                    .filter(|value| value.prize.unwrap() >= value.cost)
+                    .count(),
+                largest_period_prize: peak(&complete, i, |value| value.prize),
+                largest_ticket_prize: peak(&complete, i, |value| value.largest_ticket_prize),
                 paired_mean_delta: (role != Role::Baseline).then_some(mean),
                 paired_interval: interval,
             }
         })
         .collect()
+}
+
+fn peak(
+    rows: &[&ComparisonRow],
+    index: usize,
+    value: impl Fn(&ComparisonValue) -> Option<Money>,
+) -> Option<PrizePeak> {
+    rows.iter()
+        .filter_map(|row| value(&row.results[index]).map(|prize| (&row.issue, prize)))
+        .filter(|(_, prize)| *prize > 0)
+        .max_by_key(|&(_, prize)| prize)
+        .map(|(issue, prize)| PrizePeak {
+            issue: issue.clone(),
+            prize,
+        })
 }
 
 #[cfg(test)]

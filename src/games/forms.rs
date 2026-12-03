@@ -9,6 +9,7 @@ pub mod manual;
 pub mod sizing;
 
 pub const MAX_RECOMMENDED_TICKETS: usize = 512;
+pub const MAX_RECOMMENDED_COST: u64 = 100_000;
 
 pub fn options(game: Game, play: &str) -> Vec<(Form, &'static str)> {
     use Form::*;
@@ -428,6 +429,11 @@ fn generate_structured(
     } else {
         200
     };
+    anyhow::ensure!(
+        count as u64 * each <= MAX_RECOMMENDED_COST,
+        "单个推荐方案的总成本上限为 {} 元。",
+        MAX_RECOMMENDED_COST / 100
+    );
     let mut reasons = vec![format!(
         "按{label}规则完整展开 {count} 注，按每注 {} 元计算模拟成本。",
         each / 100

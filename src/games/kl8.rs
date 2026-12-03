@@ -389,17 +389,14 @@ mod tests {
     }
 
     #[test]
-    fn pick7_presets_expand_with_two_fixed_numbers_for_every_role() -> anyhow::Result<()> {
+    fn pick7_preset_expands_with_two_fixed_numbers_for_every_role() -> anyhow::Result<()> {
         let tiers = budgets::list(Game::Kl8, "pick7", Form::Dantuo)?;
         let presets: Vec<_> = tiers
             .iter()
             .filter(|tier| tier.option.preset_label.is_some())
             .collect();
-        assert_eq!(presets.len(), 2);
-        for (tier, (pool, count)) in presets
-            .into_iter()
-            .zip([(10, 252), (12, PICK7_LARGE_PRESET_TICKETS)])
-        {
+        assert_eq!(presets.len(), 1);
+        for tier in presets {
             for role in Role::ALL {
                 let request = Request {
                     game: Game::Kl8,
@@ -412,14 +409,14 @@ mod tests {
                 };
                 let plan = tier.resolve(&request)?.generate(&request)?;
                 let zone = &plan.structure.as_ref().unwrap().zones[0];
-                assert_eq!((zone.fixed.len(), zone.pool.len(), zone.take), (2, pool, 5));
-                assert_eq!((plan.tickets.len(), plan.cost), (count, count as u64 * 200));
+                assert_eq!((zone.fixed.len(), zone.pool.len(), zone.take), (2, 10, 5));
+                assert_eq!((plan.tickets.len(), plan.cost), (252, 50_400));
                 assert!(
                     plan.tickets
                         .iter()
                         .all(|ticket| zone.fixed.iter().all(|banker| ticket.main.contains(banker)))
                 );
-                assert_eq!(plan.tickets.iter().collect::<BTreeSet<_>>().len(), count);
+                assert_eq!(plan.tickets.iter().collect::<BTreeSet<_>>().len(), 252);
             }
         }
         Ok(())
