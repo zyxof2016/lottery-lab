@@ -334,12 +334,29 @@ mod tests {
             history: &[],
         };
         let plan = budgets[0].resolve(&request)?.generate(&request)?;
-        assert_eq!(plan.version, "kl8-coverage-v1-multiple-v1");
-        assert!(
-            plan.trace.pool_evidence[0].picks[0]
-                .source
-                .contains("策略参考")
+        assert_eq!(plan.version, "kl8-coverage-sample-ties-v1-multiple-v1");
+        let first_candidate = request
+            .rng("exposure")
+            .sample(&(1..=80).collect::<Vec<_>>(), 3);
+        let picks = &plan.trace.pool_evidence[0].picks;
+        assert_eq!(
+            picks[..3]
+                .iter()
+                .map(|pick| pick.number)
+                .collect::<Vec<_>>(),
+            first_candidate
         );
+        assert!(
+            picks[..3]
+                .iter()
+                .all(|pick| pick.source.contains("策略参考第 1 注"))
+        );
+        let challenger = Request {
+            role: Role::Challenger,
+            ..request
+        };
+        let plan = budgets[0].resolve(&challenger)?.generate(&challenger)?;
+        assert_eq!(plan.version, "kl8-pairs-v1-multiple-v1");
         Ok(())
     }
 

@@ -5,6 +5,10 @@ use std::collections::{BTreeSet, HashSet};
 pub const PICK7_LARGE_PRESET_TICKETS: usize = 792;
 
 pub fn generate(request: &Request<'_>) -> Plan {
+    generate_with_tie_order(request, false)
+}
+
+pub(super) fn generate_with_tie_order(request: &Request<'_>, prefer_sample_order: bool) -> Plan {
     let count: usize = request.play[4..].parse().unwrap();
     let values: Vec<_> = (1..=80).collect();
     if request.role == Role::Baseline {
@@ -14,7 +18,18 @@ pub fn generate(request: &Request<'_>) -> Plan {
     }
 
     let mut rng = request.rng("exposure");
-    let candidates: BTreeSet<_> = (0..400).map(|_| rng.sample(&values, count)).collect();
+    let samples = (0..400).map(|_| rng.sample(&values, count));
+    let candidates: Vec<_> = if prefer_sample_order {
+        let mut seen = HashSet::new();
+        let mut candidates: Vec<_> = samples
+            .filter(|numbers| seen.insert(numbers.clone()))
+            .collect();
+        // max_by_key keeps the last equal candidate.
+        candidates.reverse();
+        candidates
+    } else {
+        samples.collect::<BTreeSet<_>>().into_iter().collect()
+    };
     let challenger = request.role == Role::Challenger;
     let mut uses = [0_usize; 81];
     let mut used_pairs = HashSet::new();
@@ -63,6 +78,8 @@ pub fn generate(request: &Request<'_>) -> Plan {
         },
         if challenger {
             "pairs-v1"
+        } else if prefer_sample_order {
+            "coverage-sample-ties-v1"
         } else {
             "coverage-v1"
         },
