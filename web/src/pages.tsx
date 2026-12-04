@@ -141,19 +141,19 @@ export function PlanPage({ game, overview, version, navigate, notice, onPurchase
     ? overview.plays.find(option => option.id === plan?.play)?.label
     : undefined
 
-  async function copy() {
+  async function copy(scope: 'structure' | 'full') {
     if (!plan || !preview) return
     const zones = plan.structure?.zones.map(zone => zone.label + ' ' +
       (zone.fixed.length ? '胆码 ' + zone.fixed.map(n => pad(n, game)).join(' ') + ' · 拖码 ' : '') +
       zone.pool.map(n => pad(n, game)).join(' ')) || []
     const title = [games[game].label + ' 第 ' + preview.issue.issue + ' 期', playLabel, plan.structure?.label || '单式', plan.name].filter(Boolean).join(' · ')
-    const text = [title,
+    const lines = scope === 'structure' ? zones : [title,
       plan.tickets.length + ' 注 · 模拟成本 ' + money(plan.cost),
       ...zones,
-      ...plan.tickets.map((ticket, i) => (i + 1) + '. ' + ticket.main.map(n => pad(n, game)).join(' ') + (ticket.extra.length ? ' + ' + ticket.extra.map(n => pad(n, game)).join(' ') : ''))].join('\n')
+      ...plan.tickets.map((ticket, i) => (i + 1) + '. ' + ticket.main.map(n => pad(n, game)).join(' ') + (ticket.extra.length ? ' + ' + ticket.extra.map(n => pad(n, game)).join(' ') : ''))]
     try {
-      await navigator.clipboard.writeText(text)
-      notice('票组已复制。')
+      await navigator.clipboard.writeText(lines.join('\n'))
+      notice(scope === 'structure' ? '原号码组已复制。' : '票组已复制。')
     } catch {
       notice('当前浏览器无法写入剪贴板。')
     }
@@ -186,11 +186,13 @@ export function PlanPage({ game, overview, version, navigate, notice, onPurchase
           <div><span>{plan.form === 'single' ? '方案注数' : '展开注数'}</span><strong>{plan.tickets.length} 注</strong></div>
           <div><span>{games[game].positions.length ? '覆盖的不同数字' : '主区覆盖'}</span><strong>{uniqueCount(plan.tickets, 'main')} 个</strong></div>
         </div>
-        {plan.structure && <StructureSummary structure={plan.structure} game={game} />}
+        {plan.structure && <StructureSummary structure={plan.structure} game={game} action={
+          <button type="button" className="secondary" onClick={() => copy('structure')}><Clipboard size={16} />复制原号码组</button>
+        } />}
         <PlanTicketList key={[preview.issue.issue, plan.version, plan.role, plan.cost].join('/')} game={game} plan={plan} />
         <div className="panel-tail ledger-row-actions">
           <button type="button" className="ledger-primary" onClick={() => onPurchase({ plan, issue: preview.issue, playLabel })}><WalletCards size={16} />记为已购</button>
-          <button type="button" className="secondary" onClick={copy}><Clipboard size={16} />复制票组</button>
+          <button type="button" className="secondary" onClick={() => copy('full')}><Clipboard size={16} />复制票组</button>
           {preview.frozen && <button type="button" className="text-button" onClick={() => navigate('archives', game,
             preview.issue.issue + '?' + new URLSearchParams({ play: plan.play, form: plan.form, cost: String(plan.cost), role: plan.role }))}>查看冻结档案</button>}
           {game === 'kl8' && !custom && (plan.form !== 'single' || plan.tickets.length === 8) && <button type="button" className="text-button" onClick={() => navigate('review', game,

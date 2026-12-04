@@ -125,7 +125,7 @@ export function ArchivesPage({ game, overview, version, issue, search, navigate,
             <div className="plan-cost"><strong>{money(plan.cost)}</strong><span>模拟成本 · {plan.tickets.length} 注</span>
               {result && <><strong>{money(result.prize)}</strong><span>模拟奖金</span></>}</div>
           </div>
-          {plan.structure && <StructureSummary structure={plan.structure} game={game} winning={result ? detail.draw || undefined : undefined} />}
+          {plan.structure && <StructureSummary structure={plan.structure} game={game} winning={detail.draw ?? undefined} />}
           <ReviewedTickets key={[selected, play, form, plan.cost, role].join('/')} game={game} plan={plan} result={result} winning={detail.draw} />
           <div className="panel-tail">
             <button type="button" className="secondary" onClick={() => onPurchase({

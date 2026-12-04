@@ -22,6 +22,8 @@
   --accent: #5944d7;
   --accent-dark: #4733bf;
   --accent-soft: #efecfd;
+  --number-hit: #156652;
+  --number-special-hit: #875000;
   --radius: 16px;
   --side-width: 218px;
 }
@@ -532,7 +534,8 @@ th { color: var(--muted); background: #f8f8fc; font-size: 12px; }
 .ball.special-hit { outline: 2px solid #a45700; outline-offset: -2px; }
 
 .ticket-structure { margin: 0 19px 13px; padding: 12px; border: 1px solid var(--line); border-radius: 11px; background: #fbfaff; }
-.ticket-structure h3 { font-size: 14px; margin-bottom: 9px; }
+.structure-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 9px; }
+.structure-heading h3 { font-size: 14px; }
 .structure-zones { display: flex; flex-wrap: wrap; gap: 8px 13px; }
 .structure-zone { min-width: 54px; padding: 7px 8px; border: 1px solid #eeebf7; border-radius: 8px; background: white; }
 .structure-zone > strong { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
@@ -542,6 +545,12 @@ th { color: var(--muted); background: #f8f8fc; font-size: 12px; }
 .structure-numbers { display: flex; flex-wrap: wrap; gap: 3px; }
 .structure-numbers b { min-width: 24px; padding: 3px 4px; text-align: center; border-radius: 6px; color: #4936a5; background: #efecfd; font: 700 12px ui-monospace, monospace; }
 .structure-numbers.bankers b { color: #7a3c0a; background: #fff0db; }
+.structure-numbers b.hit, .ledger-ticket-numbers .ball.hit { color: white; background: var(--number-hit); outline: none; }
+.structure-numbers b.special-hit, .ledger-ticket-numbers .ball.special-hit { color: white; background: var(--number-special-hit); outline: none; }
+.number-hit-legend { display: flex; gap: 5px 13px; flex-wrap: wrap; margin: 7px 0; color: var(--muted); font-size: 12px; }
+.number-hit-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.number-hit-legend i { width: 10px; height: 10px; border-radius: 50%; background: var(--number-hit); }
+.number-hit-legend i.special { background: var(--number-special-hit); }
 @media (max-width: 520px) {
   .ticket-structure { margin-left: 13px; margin-right: 13px; }
   .structure-zones { gap: 7px; }
@@ -839,29 +848,18 @@ th { color: var(--muted); background: #f8f8fc; font-size: 12px; }
   .ticket-check > div { grid-template-columns: minmax(53px, 80px) minmax(0, 1fr); }
 }
 
-.ledger-ticket-numbers { --ledger-hit: #156652; --ledger-special-hit: #875000; }
 .ledger-win-count { color: #17654f; }
 .ledger-draw {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px 11px; padding: 7px 10px;
   background: #f7f6fc; border-radius: 8px;
 }
 .ledger-draw strong { font-size: 12px; color: var(--muted); }
-.ledger-number-legend { display: flex; gap: 5px 13px; flex-wrap: wrap; margin: 7px 0; color: var(--muted); font-size: 12px; }
-.ledger-number-legend span { display: inline-flex; align-items: center; gap: 5px; }
-.ledger-number-legend i { width: 10px; height: 10px; border-radius: 50%; background: var(--ledger-hit); }
-.ledger-number-legend i.special { background: var(--ledger-special-hit); }
-.ledger-ticket-numbers .ball.hit, .ledger-ticket-numbers .structure-numbers b.hit {
-  color: white; background: var(--ledger-hit); outline: none;
-}
-.ledger-ticket-numbers .ball.special-hit, .ledger-ticket-numbers .structure-numbers b.special-hit {
-  color: white; background: var(--ledger-special-hit); outline: none;
-}
 .ledger-ticket-numbers .balls.small { --ball-size: 23px; }
 .ledger-ticket-numbers .balls.small .ball { font-size: 11px; }
 .ledger-ticket-numbers .ledger-number-list { gap: 5px; }
 .ledger-ticket-numbers .ledger-number-list > li { padding: 6px 7px; border-radius: 7px; }
 .ledger-ticket-numbers .ledger-winning-line { background: #edf7f2; }
-.ledger-combo-award { margin-inline-start: auto; color: var(--ledger-hit); font-size: 12px; }
+.ledger-combo-award { margin-inline-start: auto; color: var(--number-hit); font-size: 12px; }
 .ledger-winning-list { margin: 9px 0; padding: 8px; border: 1px solid var(--line); border-radius: 9px; }
 .ledger-winning-heading, .ledger-winning-pages {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; color: var(--muted); font-size: 12px;

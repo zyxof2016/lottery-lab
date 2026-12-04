@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { Numbers } from './calculator-entry'
 import { checkPurchase, type PurchaseRecord, type Settlement, type WinningCombination, type WinningPage } from './ledger-store'
-import { Balls, games, StructureSummary } from './shared'
+import { Balls, games, NumberHitLegend, StructureSummary } from './shared'
 import type { DrawNumbers, Game, Ticket, TicketStructure } from './types'
 
 type PageResult = { offset: number; page?: WinningPage; draw?: DrawNumbers; error?: string }
@@ -75,10 +75,7 @@ export function LedgerNumbers({ row, result, formLabel, formatMoney }: {
       <div className="ledger-draw">
         <strong>本期开奖号码</strong><Balls game={row.game} ticket={draw} size="small" />
       </div>
-      <p className="ledger-number-legend">
-        <span><i aria-hidden="true" />命中开奖号码</span>
-        {draw.special != null && <span><i className="special" aria-hidden="true" />命中特别号码</span>}
-      </p>
+      {!structure && <NumberHitLegend special={draw.special != null} />}
     </>}
     {structure ? <StructureSummary structure={structure} game={row.game} winning={draw} /> :
       <ol className="ledger-number-list ledger-bought-lines" aria-label="票面号码">

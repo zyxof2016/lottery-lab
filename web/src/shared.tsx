@@ -205,9 +205,19 @@ export function BudgetSelect({ budgets, budget, onChange }: {
   </select></label>
 }
 
-export function StructureSummary({ structure, game, winning }: { structure: TicketStructure; game: Game; winning?: DrawNumbers }) {
+export function NumberHitLegend({ special }: { special: boolean }) {
+  return <p className="number-hit-legend">
+    <span><i aria-hidden="true" />命中开奖号码</span>
+    {special && <span><i className="special" aria-hidden="true" />命中特别号码</span>}
+  </p>
+}
+
+export function StructureSummary({ structure, game, winning, action }: {
+  structure: TicketStructure; game: Game; winning?: DrawNumbers; action?: ReactNode
+}) {
   return <section className="ticket-structure" aria-label="票型号码">
-    <h3>{structure.label}</h3>
+    <header className="structure-heading"><h3>{structure.label}</h3>{action}</header>
+    {winning && <NumberHitLegend special={winning.special != null} />}
     <div className="structure-zones">
       {structure.zones.map((zone, index) => {
         const position = structure.kind === 'positions' && index < games[game].positions.length
@@ -222,15 +232,15 @@ export function StructureSummary({ structure, game, winning }: { structure: Tick
           </b>
         })
         return <div className="structure-zone" key={zone.label}>
-        <strong>{zone.label}</strong>
-        {!!zone.fixed.length && <div className="structure-line">
-          <span>胆码 {zone.fixed.length} 个</span><div className="structure-numbers bankers">{markers.slice(0, zone.fixed.length)}</div>
-        </div>}
-        <div className="structure-line">
-          {structure.kind !== 'positions' && <span>{zone.fixed.length ? '拖码 ' + zone.pool.length + ' 个' : '号码'}</span>}
-          <div className="structure-numbers">{markers.slice(zone.fixed.length)}</div>
-        </div>
-        {!!zone.fixed.length && zone.take > 0 && <small>每注从拖码中取 {zone.take} 个</small>}
+          <strong>{zone.label}</strong>
+          {!!zone.fixed.length && <div className="structure-line">
+            <span>胆码 {zone.fixed.length} 个</span><div className="structure-numbers bankers">{markers.slice(0, zone.fixed.length)}</div>
+          </div>}
+          <div className="structure-line">
+            {structure.kind !== 'positions' && <span>{zone.fixed.length ? '拖码 ' + zone.pool.length + ' 个' : '号码'}</span>}
+            <div className="structure-numbers">{markers.slice(zone.fixed.length)}</div>
+          </div>
+          {!!zone.fixed.length && zone.take > 0 && <small>每注从拖码中取 {zone.take} 个</small>}
         </div>
       })}
     </div>
