@@ -1,14 +1,12 @@
 use super::{Request, add_spread_diagnosis, baseline, combinations, overlap, uncovered};
 use crate::domain::{Diagnosis, Draw, Outcome, Plan, Role, Ticket, Trace, amount};
-use std::collections::{BTreeSet, HashSet};
+use std::{cmp::Reverse, collections::HashSet};
 
 pub const PICK7_LARGE_PRESET_TICKETS: usize = 792;
+pub(super) const COVERAGE_VERSION: &str = "coverage-sample-ties-v1";
+pub(super) const PAIRS_VERSION: &str = "pairs-sample-ties-v1";
 
 pub fn generate(request: &Request<'_>) -> Plan {
-    generate_with_tie_order(request, false)
-}
-
-pub(super) fn generate_with_tie_order(request: &Request<'_>, prefer_sample_order: bool) -> Plan {
     let count: usize = request.play[4..].parse().unwrap();
     let values: Vec<_> = (1..=80).collect();
     if request.role == Role::Baseline {
@@ -18,18 +16,11 @@ pub(super) fn generate_with_tie_order(request: &Request<'_>, prefer_sample_order
     }
 
     let mut rng = request.rng("exposure");
-    let samples = (0..400).map(|_| rng.sample(&values, count));
-    let candidates: Vec<_> = if prefer_sample_order {
-        let mut seen = HashSet::new();
-        let mut candidates: Vec<_> = samples
-            .filter(|numbers| seen.insert(numbers.clone()))
-            .collect();
-        // max_by_key keeps the last equal candidate.
-        candidates.reverse();
-        candidates
-    } else {
-        samples.collect::<BTreeSet<_>>().into_iter().collect()
-    };
+    let mut seen = HashSet::new();
+    let candidates: Vec<_> = (0..400)
+        .map(|_| rng.sample(&values, count))
+        .filter(|numbers| seen.insert(numbers.clone()))
+        .collect();
     let challenger = request.role == Role::Challenger;
     let mut uses = [0_usize; 81];
     let mut used_pairs = HashSet::new();
@@ -58,7 +49,8 @@ pub(super) fn generate_with_tie_order(request: &Request<'_>, prefer_sample_order
                 };
                 (numbers, score, new, repeats, pair_repeats)
             })
-            .max_by_key(|(_, score, _, _, _)| *score)
+            // Keep the first sampled candidate when scores tie.
+            .min_by_key(|(_, score, _, _, _)| Reverse(*score))
             .unwrap();
         for &n in numbers {
             uses[n as usize] += 1;
@@ -77,11 +69,9 @@ pub(super) fn generate_with_tie_order(request: &Request<'_>, prefer_sample_order
             "号码覆盖分散"
         },
         if challenger {
-            "pairs-v1"
-        } else if prefer_sample_order {
-            "coverage-sample-ties-v1"
+            PAIRS_VERSION
         } else {
-            "coverage-v1"
+            COVERAGE_VERSION
         },
         tickets,
         vec![
@@ -135,4 +125,41 @@ pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {
     });
     add_spread_diagnosis(&mut diagnoses, plan, draw);
     diagnoses
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_strategies_take_the_first_sample_when_all_candidates_tie() -> anyhow::Result<()> {
+        let values: Vec<_> = (1..=80).collect();
+        for picks in 1..=10 {
+            let play = format!("pick{picks}");
+            for role in [Role::Primary, Role::Challenger] {
+                let request = Request {
+                    game: crate::domain::Game::Kl8,
+                    issue: "2026329",
+                    play: &play,
+                    count: 8,
+                    role,
+                    sample: 0,
+                    history: &[],
+                };
+                let plan = super::super::generate(&request)?;
+                assert_eq!(
+                    plan.tickets[0].main,
+                    request.rng("exposure").sample(&values, picks),
+                    "{play} {role:?}"
+                );
+                assert!(
+                    plan.trace
+                        .selection_order
+                        .iter()
+                        .any(|rule| rule.contains("最先抽到"))
+                );
+            }
+        }
+        Ok(())
+    }
 }

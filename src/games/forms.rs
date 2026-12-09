@@ -280,20 +280,10 @@ fn generate_structured(
     use sizing::adaptive;
 
     let automatic = matches!(sizing, Some((_, SizingMode::Adaptive { .. })));
-    let reference = Request {
+    let mut plan = generate(&Request {
         count: adaptive::REFERENCE_TICKETS,
         ..*request
-    };
-    let use_sample_order = matches!(
-        (request.game, request.play, form, request.role),
-        (Game::Kl8, "pick3", Form::Multiple, Role::Primary)
-    );
-    let mut plan = if use_sample_order {
-        reference.validate()?;
-        super::kl8::generate_with_tie_order(&reference, true)
-    } else {
-        generate(&reference)?
-    };
+    })?;
     let mut rng = request.rng(form.code());
     let mut pool_evidence = Vec::new();
     let zones = specs
@@ -494,7 +484,7 @@ fn generate_structured(
     plan.reasons = reasons;
     plan.ticket_reasons = vec![ticket_reason.into(); count];
     let mut order = selection_order(request.game, request.role, Some(ticket_reason));
-    if use_sample_order {
+    if request.game == Game::Kl8 && request.role != Role::Baseline {
         order.insert(1, "参考票同分时，优先取按期次种子最先抽到的候选。".into());
     }
     if automatic {

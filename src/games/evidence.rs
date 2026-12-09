@@ -20,7 +20,7 @@ pub fn legacy_order(game: Game, plan: &Plan) -> Vec<String> {
     };
     let base = format!("{game}-{version}");
     if plan.form == Form::Single && plan.version == base {
-        single_order(game, &plan.play, plan.role)
+        single_order(game, &plan.play, plan.role, version)
     } else if plan.form != Form::Single && plan.version == format!("{base}-{}-v1", plan.form.code())
     {
         super::forms::selection_order(
@@ -33,7 +33,7 @@ pub fn legacy_order(game: Game, plan: &Plan) -> Vec<String> {
     }
 }
 
-pub fn single_order(game: Game, play: &str, role: Role) -> Vec<String> {
+pub fn single_order(game: Game, play: &str, role: Role, version: &str) -> Vec<String> {
     if role == Role::Baseline {
         return [
             "用彩种、期次、玩法和策略生成固定抽样种子。",
@@ -86,7 +86,14 @@ pub fn single_order(game: Game, play: &str, role: Role) -> Vec<String> {
             } else {
                 "依次比较新覆盖号码多、与任一已选注的最大重叠少、重复号码对少。"
             },
-            "号码对指同一注中任选两个号码。全同分时逐号比较，较大的组合优先。",
+            if matches!(
+                version,
+                super::kl8::COVERAGE_VERSION | super::kl8::PAIRS_VERSION
+            ) {
+                "号码对指同一注中任选两个号码。全同分时，优先取按期次种子最先抽到的候选。"
+            } else {
+                "号码对指同一注中任选两个号码。全同分时逐号比较，较大的组合优先。"
+            },
         ],
         Game::Pl3 => &[
             "从最近符合玩法形态的最多 24 期开奖取和值中位数，样本为偶数时取靠上的中间值，没有样本时用 13。",

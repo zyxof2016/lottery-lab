@@ -67,7 +67,7 @@ impl Request<'_> {
         ticket_reasons: Vec<String>,
         mut trace: Trace,
     ) -> Plan {
-        trace.selection_order = evidence::single_order(self.game, self.play, self.role);
+        trace.selection_order = evidence::single_order(self.game, self.play, self.role, version);
         Plan {
             play: self.play.into(),
             form: Form::Single,
