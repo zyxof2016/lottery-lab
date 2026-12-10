@@ -5,6 +5,7 @@ use crate::domain::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod fc3d_pool;
 pub mod manual;
 pub mod sizing;
 
@@ -269,6 +270,19 @@ pub enum SizingMode<'a> {
     },
 }
 
+fn reference_plan(request: &Request<'_>) -> anyhow::Result<Plan> {
+    let reference = Request {
+        count: sizing::adaptive::REFERENCE_TICKETS,
+        ..*request
+    };
+    if reference.game == Game::Fc3d && reference.role != Role::Baseline {
+        reference.validate()?;
+        Ok(super::fc3d::generate_reference(&reference))
+    } else {
+        generate(&reference)
+    }
+}
+
 fn generate_structured(
     request: &Request<'_>,
     form: Form,
@@ -280,15 +294,18 @@ fn generate_structured(
     use sizing::adaptive;
 
     let automatic = matches!(sizing, Some((_, SizingMode::Adaptive { .. })));
-    let mut plan = generate(&Request {
-        count: adaptive::REFERENCE_TICKETS,
-        ..*request
-    })?;
+    let recent_fc3d = request.game == Game::Fc3d && request.role != Role::Baseline;
+    let mut plan = reference_plan(request)?;
     let mut rng = request.rng(form.code());
     let mut pool_evidence = Vec::new();
     let zones = specs
         .into_iter()
         .map(|spec| {
+            if recent_fc3d {
+                let (zone, evidence) = fc3d_pool::select(request, &plan, spec, kind);
+                pool_evidence.push(evidence);
+                return zone;
+            }
             let mut values = Vec::new();
             let mut sources = BTreeMap::new();
             let mut add = |number, source: &str| {
@@ -423,6 +440,11 @@ fn generate_structured(
     if request.role == Role::Baseline {
         plan.name = "同票型随机对照".into();
         reasons.push("在各号码区或数字位置内均匀选取号码，使用相同票型和注数。".into());
+    } else if recent_fc3d {
+        reasons.push(format!(
+            "按「{}」重算原号码池，分数接近的候选在分界处按期次种子选取。",
+            plan.name
+        ));
     } else {
         reasons.push(if automatic {
             format!("先按「{}」生成 12 注作为选号参考。", plan.name)
@@ -483,12 +505,16 @@ fn generate_structured(
     plan.cost = count as u64 * each;
     plan.reasons = reasons;
     plan.ticket_reasons = vec![ticket_reason.into(); count];
-    let mut order = selection_order(request.game, request.role, Some(ticket_reason));
+    let mut order = if recent_fc3d {
+        fc3d_pool::selection_order(form.is_dantuo(), ticket_reason)
+    } else {
+        selection_order(request.game, request.role, Some(ticket_reason))
+    };
     if request.game == Game::Kl8 && request.role != Role::Baseline {
         order.insert(1, "参考票同分时，优先取按期次种子最先抽到的候选。".into());
     }
     if automatic {
-        if request.role != Role::Baseline {
+        if request.role != Role::Baseline && !recent_fc3d {
             order[0] = if request.game == Game::Ssq {
                 "红球按频次排名取胆码和拖码，同频次顺序由期次种子确定。蓝球按参考票的入选次序取号。"
                     .into()

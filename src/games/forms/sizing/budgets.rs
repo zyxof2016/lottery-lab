@@ -4,7 +4,6 @@ use crate::{
     games::{
         ARCHIVE_TICKETS, Request,
         forms::{self, SizingMode},
-        generate,
     },
 };
 use serde::Serialize;
@@ -35,8 +34,7 @@ impl Budget {
         let decision = if self.adaptive.is_empty() {
             None
         } else {
-            let primary = generate(&Request {
-                count: adaptive::REFERENCE_TICKETS,
+            let primary = forms::reference_plan(&Request {
                 role: Role::Primary,
                 sample: 0,
                 ..*request

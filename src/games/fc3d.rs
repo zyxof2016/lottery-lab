@@ -1,6 +1,9 @@
 use super::{Request, baseline};
 use crate::domain::{Diagnosis, DigitScore, Draw, Outcome, Plan, Role, Ticket, Trace};
 
+pub(super) const RECENT_DRAWS: usize = 8;
+pub(super) const RECENT_WEIGHT: usize = 3;
+
 fn shape(digits: &[u8]) -> usize {
     digits
         .iter()
@@ -28,6 +31,14 @@ fn legal_tickets(play: &str) -> Vec<Vec<u8>> {
 }
 
 pub fn generate(request: &Request<'_>) -> Plan {
+    generate_ranked(request, false)
+}
+
+pub(super) fn generate_reference(request: &Request<'_>) -> Plan {
+    generate_ranked(request, true)
+}
+
+fn generate_ranked(request: &Request<'_>, emphasize_recent: bool) -> Plan {
     let legal = legal_tickets(request.play);
     let outcomes_per_ticket = match request.play {
         "group3" => 3,
@@ -52,11 +63,16 @@ pub fn generate(request: &Request<'_>) -> Plan {
     let recent: Vec<_> = request.history.iter().rev().take(36).collect();
     let mut frequency = [[0_usize; 10]; 3];
     let mut sum_frequency = [0_usize; 28];
-    for draw in &recent {
+    for (index, draw) in recent.iter().enumerate() {
+        let weight = if emphasize_recent && index < RECENT_DRAWS {
+            RECENT_WEIGHT
+        } else {
+            1
+        };
         for (position, &digit) in draw.main.iter().enumerate() {
-            frequency[if direct { position } else { 0 }][digit as usize] += 1;
+            frequency[if direct { position } else { 0 }][digit as usize] += weight;
         }
-        sum_frequency[draw.main.iter().map(|&digit| digit as usize).sum::<usize>()] += 1;
+        sum_frequency[draw.main.iter().map(|&digit| digit as usize).sum::<usize>()] += weight;
     }
 
     let mut ranking: Vec<_> = legal
@@ -119,12 +135,18 @@ pub fn generate(request: &Request<'_>) -> Plan {
         .collect();
     let space = ranking.len();
     request.plan(
-        if challenger {
-            "和值对照"
-        } else {
-            "数字频次排序"
+        match (emphasize_recent, challenger) {
+            (true, true) => "近期频次与和值",
+            (true, false) => "近期数字加权",
+            (false, true) => "和值对照",
+            (false, false) => "数字频次排序",
         },
-        if challenger { "sum-v1" } else { "digits-v1" },
+        match (emphasize_recent, challenger) {
+            (true, true) => "sum-recent-v2",
+            (true, false) => "digits-recent-v2",
+            (false, true) => "sum-v1",
+            (false, false) => "digits-v1",
+        },
         tickets,
         vec![
             format!("独立枚举本玩法全部 {space} 种合法组合。"),
