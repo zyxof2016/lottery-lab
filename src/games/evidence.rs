@@ -307,7 +307,7 @@ mod tests {
                 .filter(|pick| pick.banker)
                 .all(|pick| {
                     structure.zones[0].fixed.contains(&pick.number)
-                        && pick.source.contains("红球频次榜")
+                        && pick.source.contains("红球第")
                 })
         );
         assert!(plan.trace.sampled.is_empty());

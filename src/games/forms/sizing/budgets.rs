@@ -40,8 +40,8 @@ impl Budget {
                 ..*request
             };
             let primary = forms::reference_plan(&request)?;
-            if request.game == Game::Fc3d {
-                adaptive::choose_fc3d(&self.adaptive, &request, &primary)
+            if matches!(request.game, Game::Fc3d | Game::Ssq) {
+                adaptive::choose_scored(&self.adaptive, &request, &primary)
             } else {
                 adaptive::choose(&self.adaptive, &primary, request.history.len())
             }
@@ -192,6 +192,17 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
         for budget in &mut budgets {
             budget.adaptive =
                 exact_shapes(game, form, &options, &template, budget.option.ticket_count);
+            if game == Game::Ssq {
+                // The blue count sets how often a tier wins, so each tier keeps its own. The draw
+                // history only decides the red banker count.
+                let blues = budget
+                    .selection
+                    .as_ref()
+                    .map_or(template[1].total, |shape| shape.specs[1].total);
+                budget
+                    .adaptive
+                    .retain(|shape| shape.specs[1].total == blues);
+            }
             anyhow::ensure!(!budget.adaptive.is_empty(), "胆拖成本档没有合法的号码规格");
         }
     }
@@ -472,6 +483,26 @@ mod tests {
     }
 
     #[test]
+    fn ssq_banker_tiers_keep_their_blue_count_and_compare_red_bankers() -> anyhow::Result<()> {
+        for (cost, blues, bankers) in [
+            (800, 2, vec![5]),
+            (1600, 2, vec![3, 5]),
+            (3200, 4, vec![3, 5]),
+        ] {
+            let budget = list(Game::Ssq, "standard", Form::DantuoBoth)?
+                .into_iter()
+                .find(|budget| budget.option.cost == cost)
+                .unwrap();
+            let shapes = &budget.adaptive;
+            assert!(shapes.iter().all(|shape| shape.specs[1].total == blues));
+            let mut fixed: Vec<_> = shapes.iter().map(|shape| shape.specs[0].fixed).collect();
+            fixed.sort_unstable();
+            assert_eq!(fixed, bankers, "{cost}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn draw_history_changes_bankers_at_the_same_cost_for_all_strategies() -> anyhow::Result<()> {
         let game = Game::Ssq;
         let play = game.default_play();
@@ -531,6 +562,7 @@ mod tests {
                 assert!(!plan.extra_budget);
                 let zones = plan.structure.unwrap().zones;
                 assert_eq!(zones[0].fixed.len(), fixed_count);
+                assert_eq!(zones[1].pool.len(), 2);
                 let shape = zones
                     .iter()
                     .map(|zone| (zone.fixed.len(), zone.pool.len()))

@@ -1,9 +1,9 @@
 use super::Selection;
 use crate::{
-    domain::{Plan, StructureKind},
+    domain::{Game, Plan, StructureKind},
     games::{
         Request,
-        forms::{Field, ZoneSpec, fc3d_pool},
+        forms::{Field, ZoneSpec, fc3d_pool, ssq_pool},
     },
 };
 use std::cmp::Reverse;
@@ -62,13 +62,8 @@ pub(super) fn choose<'a>(
                 "{label}样本少于 {MIN_HISTORY} 期，本期选 {fixed} 胆 {pool} 拖。同等信号时优先少胆。"
             )
         } else {
-            let basis = if plan.trace.main_ranks.is_empty() {
-                "主策略参考票频次"
-            } else {
-                "主策略红球频次"
-            };
             format!(
-                "{label}可选 {first} 至 {last} 个胆码。按{basis}，本期选 {fixed} 胆 {pool} 拖，胆码分界领先 {margin} 次。分界至少领先 {MIN_GAP} 次才计入比较，同分优先少胆。"
+                "{label}可选 {first} 至 {last} 个胆码。按主策略参考票频次，本期选 {fixed} 胆 {pool} 拖，胆码分界领先 {margin} 次。分界至少领先 {MIN_GAP} 次才计入比较，同分优先少胆。"
             )
         };
         reasons.push(reason);
@@ -76,8 +71,9 @@ pub(super) fn choose<'a>(
     Some(Decision { selection, reasons })
 }
 
-/// FC3D compares same-cost shapes by the best summed ticket score the primary strategy can reach.
-pub(super) fn choose_fc3d<'a>(
+/// FC3D and SSQ compare same-cost shapes by the best summed ticket score the primary strategy
+/// can reach.
+pub(super) fn choose_scored<'a>(
     shapes: &'a [Selection],
     request: &Request<'_>,
     plan: &Plan,
@@ -88,12 +84,18 @@ pub(super) fn choose_fc3d<'a>(
             .iter()
             .map(|spec| {
                 let pool = spec.total - spec.fixed;
+                // One banker zone needs no name. Several zones each carry theirs.
+                let zone = if shape.specs.len() > 1 {
+                    format!("{} ", spec.label)
+                } else {
+                    String::new()
+                };
                 if spec.fixed == 0 {
                     format!("{} {pool} 个", spec.label)
                 } else if distinct_bankers(spec, shape.kind) < spec.fixed {
                     format!("1 个重号胆码 {pool} 拖")
                 } else {
-                    format!("{} 胆 {pool} 拖", spec.fixed)
+                    format!("{zone}{} 胆 {pool} 拖", spec.fixed)
                 }
             })
             .collect::<Vec<_>>()
@@ -104,10 +106,12 @@ pub(super) fn choose_fc3d<'a>(
     let totals: Vec<_> = shapes
         .iter()
         .map(|shape| {
-            if compared {
-                fc3d_pool::best_total(request, plan, shape.kind, &shape.specs)
-            } else {
+            if !compared {
                 0
+            } else if request.game == Game::Ssq {
+                ssq_pool::select(request, &shape.specs).total
+            } else {
+                fc3d_pool::best_total(request, plan, shape.kind, &shape.specs)
             }
         })
         .collect();
@@ -185,14 +189,6 @@ pub(in crate::games::forms) fn rank(
     spec: &ZoneSpec,
     kind: StructureKind,
 ) -> Vec<(u8, usize)> {
-    if matches!(spec.field, Field::Main) && !plan.trace.main_ranks.is_empty() {
-        return plan
-            .trace
-            .main_ranks
-            .iter()
-            .map(|row| (row.number, row.occurrences))
-            .collect();
-    }
     let minimum = 1 + usize::from(kind == StructureKind::Group3 && spec.fixed == 2);
     let mut ranks: Vec<_> = (spec.min..=spec.max)
         .map(|number| {

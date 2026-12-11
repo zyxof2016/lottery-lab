@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod fc3d_pool;
 pub mod manual;
 pub mod sizing;
+mod ssq_pool;
 
 pub const MAX_RECOMMENDED_TICKETS: usize = 512;
 pub const MAX_RECOMMENDED_COST: u64 = 100_000;
@@ -233,6 +234,14 @@ fn template(game: Game, play: &str, form: Form) -> (StructureKind, Vec<ZoneSpec>
     }
 }
 
+/// Bankers and pools picked for a strategy that scores every ticket.
+struct Selected {
+    zones: Vec<NumberZone>,
+    evidence: Vec<PoolEvidence>,
+    /// Summed strategy score of the expanded tickets.
+    total: usize,
+}
+
 pub fn generate_form(request: &Request<'_>, form: Form) -> anyhow::Result<Plan> {
     let label = options(request.game, request.play)
         .into_iter()
@@ -275,11 +284,16 @@ fn reference_plan(request: &Request<'_>) -> anyhow::Result<Plan> {
         count: sizing::adaptive::REFERENCE_TICKETS,
         ..*request
     };
-    if reference.game == Game::Fc3d && reference.role != Role::Baseline {
-        reference.validate()?;
-        Ok(super::fc3d::generate_reference(&reference))
-    } else {
-        generate(&reference)
+    match reference.game {
+        Game::Fc3d | Game::Ssq if reference.role != Role::Baseline => {
+            reference.validate()?;
+            Ok(if reference.game == Game::Fc3d {
+                super::fc3d::generate_reference(&reference)
+            } else {
+                super::ssq::generate_reference(&reference)
+            })
+        }
+        _ => generate(&reference),
     }
 }
 
@@ -294,13 +308,17 @@ fn generate_structured(
     use sizing::adaptive;
 
     let automatic = matches!(sizing, Some((_, SizingMode::Adaptive { .. })));
-    let recent_fc3d = request.game == Game::Fc3d && request.role != Role::Baseline;
+    let scored = matches!(request.game, Game::Fc3d | Game::Ssq) && request.role != Role::Baseline;
     let mut plan = reference_plan(request)?;
     let mut rng = request.rng(form.code());
     let mut pool_evidence = Vec::new();
     let mut total_score = None;
-    let zones: Vec<_> = if recent_fc3d {
-        let selected = fc3d_pool::select(request, &plan, kind, &specs);
+    let zones: Vec<_> = if scored {
+        let selected = if request.game == Game::Fc3d {
+            fc3d_pool::select(request, &plan, kind, &specs)
+        } else {
+            ssq_pool::select(request, &specs)
+        };
         pool_evidence = selected.evidence;
         total_score = Some(selected.total);
         selected.zones
@@ -323,30 +341,14 @@ fn generate_structured(
                             .into_iter()
                             .take(adaptive::distinct_bankers(&spec, kind))
                         {
-                            let source = if plan.trace.main_ranks.is_empty() {
-                                let target = if kind == StructureKind::Group3 && spec.fixed == 2 {
-                                    "重号"
-                                } else {
-                                    "号码"
-                                };
-                                format!("按胆码频次排序，{count} 注策略参考票包含该{target}")
+                            let target = if kind == StructureKind::Group3 && spec.fixed == 2 {
+                                "重号"
                             } else {
-                                format!(
-                                    "按胆码频次排序，近 {} 期出现 {count} 次",
-                                    plan.trace.sample_size.unwrap_or_default()
-                                )
+                                "号码"
                             };
-                            add(number, &source);
-                        }
-                    }
-                    if matches!(spec.field, Field::Main) {
-                        for row in &plan.trace.main_ranks {
                             add(
-                                row.number,
-                                &format!(
-                                    "红球频次榜第 {} 名，样本出现 {} 次",
-                                    row.rank, row.occurrences
-                                ),
+                                number,
+                                &format!("按胆码频次排序，{count} 注策略参考票包含该{target}"),
                             );
                         }
                     }
@@ -449,8 +451,13 @@ fn generate_structured(
         plan.name = "同票型随机对照".into();
         reasons.push("在各号码区或数字位置内均匀选取号码，使用相同票型和注数。".into());
     } else if let Some(total) = total_score {
+        let scoring = if request.game == Game::Ssq {
+            "给每个红球和蓝球计分，单注得分是所含号码得分之和"
+        } else {
+            "给全部合法组合计分"
+        };
         reasons.push(format!(
-            "按「{}」给全部合法组合计分。同规格的全部号码搭配中，这一组展开后的 {count} 注合计 {total} 分，为最高。",
+            "按「{}」{scoring}。同规格的全部号码搭配中，这一组展开后的 {count} 注合计 {total} 分，为最高。",
             plan.name
         ));
     } else {
@@ -513,26 +520,26 @@ fn generate_structured(
     plan.cost = count as u64 * each;
     plan.reasons = reasons;
     plan.ticket_reasons = vec![ticket_reason.into(); count];
-    let mut order = if recent_fc3d {
-        fc3d_pool::selection_order(automatic, ticket_reason)
-    } else {
-        selection_order(request.game, request.role, Some(ticket_reason))
+    let mut order = match request.game {
+        Game::Fc3d if scored => fc3d_pool::selection_order(automatic, ticket_reason),
+        Game::Ssq if scored => ssq_pool::selection_order(request.role, automatic, ticket_reason),
+        _ => selection_order(request.game, request.role, Some(ticket_reason)),
     };
     if request.game == Game::Kl8 && request.role != Role::Baseline {
         order.insert(1, "参考票同分时，优先取按期次种子最先抽到的候选。".into());
     }
-    if automatic && request.game == Game::Fc3d {
+    if automatic && matches!(request.game, Game::Fc3d | Game::Ssq) {
         if request.role == Role::Baseline {
-            order.insert(0, fc3d_pool::SHAPE_RULE.into());
+            let rule = if request.game == Game::Fc3d {
+                fc3d_pool::SHAPE_RULE
+            } else {
+                ssq_pool::SHAPE_RULE
+            };
+            order.insert(0, rule.into());
         }
     } else if automatic {
         if request.role != Role::Baseline {
-            order[0] = if request.game == Game::Ssq {
-                "红球按频次排名取胆码和拖码，同频次顺序由期次种子确定。蓝球按参考票的入选次序取号。"
-                    .into()
-            } else {
-                "取本策略参考票中频次靠前的号码做胆码。同频按首次出现次序，再按号码升序。拖码沿用参考票入选次序。".into()
-            };
+            order[0] = "取本策略参考票中频次靠前的号码做胆码。同频按首次出现次序，再按号码升序。拖码沿用参考票入选次序。".into();
         }
         order.insert(
             0,

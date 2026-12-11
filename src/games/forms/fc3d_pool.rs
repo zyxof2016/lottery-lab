@@ -1,4 +1,4 @@
-use super::{Field, ZoneSpec, sizing::adaptive};
+use super::{Field, Selected, ZoneSpec, sizing::adaptive};
 use crate::{
     domain::{NumberZone, Plan, PoolEvidence, PoolPick, StructureKind},
     games::{Request, fc3d},
@@ -8,12 +8,6 @@ use std::cmp::Reverse;
 type Code = [u8; 3];
 /// Banker and pool digits of one zone as bit masks.
 type Zone = (u16, u16);
-
-pub(super) struct Selected {
-    pub(super) zones: Vec<NumberZone>,
-    pub(super) evidence: Vec<PoolEvidence>,
-    pub(super) total: usize,
-}
 
 /// Picks the bankers and pools whose expanded tickets have the highest summed strategy score.
 pub(super) fn select(

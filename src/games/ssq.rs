@@ -1,6 +1,84 @@
 use super::{Request, add_spread_diagnosis, baseline, overlap};
 use crate::domain::{Candidate, Diagnosis, Draw, Outcome, Plan, Role, Ticket, Trace, amount};
 
+pub(super) const WINDOW: usize = 30;
+pub(super) const RECENT_DRAWS: usize = 8;
+pub(super) const RECENT_WEIGHT: usize = 3;
+
+/// Per-number scores that rank the compound and banker forms. Index 0 is unused.
+pub(super) struct Scores {
+    pub(super) red: [usize; 34],
+    pub(super) blue: [usize; 17],
+    pub(super) sample: usize,
+}
+
+/// The main strategy counts recent appearances. The experimental one counts draws since the last.
+pub(super) fn scores(request: &Request<'_>) -> Scores {
+    let draws = request.history.iter().rev();
+    if request.role == Role::Challenger {
+        let sample = request.history.len();
+        let mut scores = Scores {
+            red: [sample; 34],
+            blue: [sample; 17],
+            sample,
+        };
+        for (gap, draw) in draws.enumerate() {
+            for &number in &draw.main {
+                let score = &mut scores.red[number as usize];
+                *score = gap.min(*score);
+            }
+            for &number in &draw.extra {
+                let score = &mut scores.blue[number as usize];
+                *score = gap.min(*score);
+            }
+        }
+        return scores;
+    }
+    let mut scores = Scores {
+        red: [0; 34],
+        blue: [0; 17],
+        sample: request.history.len().min(WINDOW),
+    };
+    for (index, draw) in draws.take(WINDOW).enumerate() {
+        let weight = if index < RECENT_DRAWS {
+            RECENT_WEIGHT
+        } else {
+            1
+        };
+        for &number in &draw.main {
+            scores.red[number as usize] += weight;
+        }
+        for &number in &draw.extra {
+            scores.blue[number as usize] += weight;
+        }
+    }
+    scores
+}
+
+/// Names the strategy behind compound and banker forms. Their numbers come from `scores`.
+pub(super) fn generate_reference(request: &Request<'_>) -> Plan {
+    let challenger = request.role == Role::Challenger;
+    request.plan(
+        if challenger {
+            "遗漏回补"
+        } else {
+            "近期频次加权"
+        },
+        if challenger {
+            "omission-v2"
+        } else {
+            "frequency-recent-v2"
+        },
+        vec![],
+        vec![],
+        vec![],
+        Trace {
+            sample_size: Some(scores(request).sample),
+            ..Trace::default()
+        },
+    )
+}
+
 pub fn generate(request: &Request<'_>) -> Plan {
     let reds: Vec<_> = (1..=33).collect();
     let blues: Vec<_> = (1..=16).collect();
