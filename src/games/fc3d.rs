@@ -3,6 +3,8 @@ use crate::domain::{Diagnosis, DigitScore, Draw, Outcome, Plan, Role, Ticket, Tr
 
 pub(super) const RECENT_DRAWS: usize = 8;
 pub(super) const RECENT_WEIGHT: usize = 3;
+pub(super) const SUM_WEIGHT: usize = 2;
+pub(super) const GROUP_SUM_WEIGHT: usize = 3 * SUM_WEIGHT;
 
 fn shape(digits: &[u8]) -> usize {
     digits
@@ -38,6 +40,35 @@ pub(super) fn generate_reference(request: &Request<'_>) -> Plan {
     generate_ranked(request, true)
 }
 
+pub(super) struct Frequency {
+    /// Weighted digit counts by position for direct play. Group plays pool every position in row 0.
+    pub(super) digits: [[usize; 10]; 3],
+    sums: [usize; 28],
+    sample: usize,
+}
+
+pub(super) fn frequency(request: &Request<'_>, emphasize_recent: bool) -> Frequency {
+    let direct = request.play == "direct";
+    let mut frequency = Frequency {
+        digits: [[0; 10]; 3],
+        sums: [0; 28],
+        sample: 0,
+    };
+    for (index, draw) in request.history.iter().rev().take(36).enumerate() {
+        let weight = if emphasize_recent && index < RECENT_DRAWS {
+            RECENT_WEIGHT
+        } else {
+            1
+        };
+        for (position, &digit) in draw.main.iter().enumerate() {
+            frequency.digits[if direct { position } else { 0 }][digit as usize] += weight;
+        }
+        frequency.sums[draw.main.iter().map(|&digit| digit as usize).sum::<usize>()] += weight;
+        frequency.sample += 1;
+    }
+    frequency
+}
+
 fn generate_ranked(request: &Request<'_>, emphasize_recent: bool) -> Plan {
     let legal = legal_tickets(request.play);
     let outcomes_per_ticket = match request.play {
@@ -60,21 +91,19 @@ fn generate_ranked(request: &Request<'_>, emphasize_recent: bool) -> Plan {
     let mut rng = request.rng("position-ranking");
     let challenger = request.role == Role::Challenger;
     let direct = request.play == "direct";
-    let recent: Vec<_> = request.history.iter().rev().take(36).collect();
-    let mut frequency = [[0_usize; 10]; 3];
-    let mut sum_frequency = [0_usize; 28];
-    for (index, draw) in recent.iter().enumerate() {
-        let weight = if emphasize_recent && index < RECENT_DRAWS {
-            RECENT_WEIGHT
-        } else {
-            1
-        };
-        for (position, &digit) in draw.main.iter().enumerate() {
-            frequency[if direct { position } else { 0 }][digit as usize] += weight;
-        }
-        sum_frequency[draw.main.iter().map(|&digit| digit as usize).sum::<usize>()] += weight;
-    }
+    let Frequency {
+        digits: frequency,
+        sums: sum_frequency,
+        sample,
+    } = frequency(request, emphasize_recent);
 
+    // Group plays pool three positions into each digit count. The compound reference scales the
+    // sum term to match, so it keeps the share it has in direct play.
+    let sum_weight = if emphasize_recent && !direct {
+        GROUP_SUM_WEIGHT
+    } else {
+        SUM_WEIGHT
+    };
     let mut ranking: Vec<_> = legal
         .into_iter()
         .map(|digits| {
@@ -85,7 +114,7 @@ fn generate_ranked(request: &Request<'_>, emphasize_recent: bool) -> Plan {
                 .sum();
             let sum = digits.iter().map(|&digit| digit as usize).sum::<usize>();
             let sum_bonus = if challenger {
-                sum_frequency[sum] * 2
+                sum_frequency[sum] * sum_weight
             } else {
                 0
             };
@@ -142,8 +171,8 @@ fn generate_ranked(request: &Request<'_>, emphasize_recent: bool) -> Plan {
             (false, false) => "数字频次排序",
         },
         match (emphasize_recent, challenger) {
-            (true, true) => "sum-recent-v2",
-            (true, false) => "digits-recent-v2",
+            (true, true) => "sum-recent-v3",
+            (true, false) => "digits-recent-v3",
             (false, true) => "sum-v1",
             (false, false) => "digits-v1",
         },
@@ -152,7 +181,7 @@ fn generate_ranked(request: &Request<'_>, emphasize_recent: bool) -> Plan {
             format!("独立枚举本玩法全部 {space} 种合法组合。"),
             format!(
                 "以近 {} 期的{}数字出现次数{}为排序依据。",
-                recent.len(),
+                sample,
                 if direct { "对应位置" } else { "全位置" },
                 if challenger { "及和值频次" } else { "" }
             ),
@@ -169,7 +198,7 @@ fn generate_ranked(request: &Request<'_>, emphasize_recent: bool) -> Plan {
                 .map(|(_, _, _, parts)| parts.clone())
                 .collect(),
             candidate_count: Some(space),
-            sample_size: Some(recent.len()),
+            sample_size: Some(sample),
             ..Trace::default()
         },
     )

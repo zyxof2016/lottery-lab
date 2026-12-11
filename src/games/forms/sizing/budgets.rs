@@ -1,6 +1,6 @@
 use super::{Selection, adaptive, exact_shapes, layout, selection, sized_specs};
 use crate::{
-    domain::{Form, Game, Money, Plan, Role},
+    domain::{Form, Game, Money, Plan, Role, StructureKind},
     games::{
         ARCHIVE_TICKETS, Request,
         forms::{self, SizingMode},
@@ -34,12 +34,17 @@ impl Budget {
         let decision = if self.adaptive.is_empty() {
             None
         } else {
-            let primary = forms::reference_plan(&Request {
+            let request = Request {
                 role: Role::Primary,
                 sample: 0,
                 ..*request
-            })?;
-            adaptive::choose(&self.adaptive, &primary, request.history.len())
+            };
+            let primary = forms::reference_plan(&request)?;
+            if request.game == Game::Fc3d {
+                adaptive::choose_fc3d(&self.adaptive, &request, &primary)
+            } else {
+                adaptive::choose(&self.adaptive, &primary, request.history.len())
+            }
         };
         Ok(ResolvedBudget {
             budget: self,
@@ -190,6 +195,24 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
             anyhow::ensure!(!budget.adaptive.is_empty(), "胆拖成本档没有合法的号码规格");
         }
     }
+    if game == Game::Fc3d && options.kind == StructureKind::Positions {
+        // The same pool sizes can sit on any position. The draw history decides which.
+        let sizes = |shape: &Selection| {
+            let mut sizes: Vec<_> = shape.specs.iter().map(|spec| spec.total).collect();
+            sizes.sort_unstable();
+            sizes
+        };
+        for budget in &mut budgets {
+            let Some(selection) = &budget.selection else {
+                continue;
+            };
+            let mut shapes =
+                exact_shapes(game, form, &options, &template, budget.option.ticket_count);
+            shapes.retain(|shape| sizes(shape) == sizes(selection));
+            shapes.sort_by_key(|shape| shape.key != selection.key);
+            budget.adaptive = shapes;
+        }
+    }
     budgets.retain(|budget| budget.option.cost <= forms::MAX_RECOMMENDED_COST);
     budgets.sort_by_key(|budget| budget.option.cost);
     Ok(budgets)
@@ -207,7 +230,7 @@ fn compound_limits(game: Game) -> impl Iterator<Item = Money> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Draw, Role};
+    use crate::domain::{Draw, Plan, Role};
 
     #[test]
     fn supported_compound_and_banker_forms_cover_distinct_costs() -> anyhow::Result<()> {
@@ -355,6 +378,97 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    fn fc3d_history(draws: impl Iterator<Item = [u8; 3]>) -> Vec<Draw> {
+        draws
+            .enumerate()
+            .map(|(index, main)| Draw {
+                game: Game::Fc3d,
+                issue: Game::Fc3d.issue_for(2026, index as u32 + 1),
+                date: "2026-01-01".parse().unwrap(),
+                main: main.to_vec(),
+                extra: vec![],
+                special: None,
+                prizes: BTreeMap::new(),
+                source: "fixture".into(),
+                pool: None,
+            })
+            .collect()
+    }
+
+    fn fc3d_plans(play: &str, form: Form, cost: Money, history: &[Draw]) -> Vec<Plan> {
+        let budget = list(Game::Fc3d, play, form)
+            .unwrap()
+            .into_iter()
+            .find(|budget| budget.option.cost == cost)
+            .unwrap();
+        let request = Request {
+            game: Game::Fc3d,
+            issue: "2026100",
+            play,
+            count: ARCHIVE_TICKETS,
+            role: Role::Primary,
+            sample: 0,
+            history,
+        };
+        let resolved = budget.resolve(&request).unwrap();
+        Role::ALL
+            .into_iter()
+            .map(|role| resolved.generate(&Request { role, ..request }).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn fc3d_banker_count_follows_the_best_total_at_the_same_cost() {
+        // Digits 1 and 2 lead together, then only digit 1 leads three equal followers.
+        let pair = fc3d_history((0..12).map(|index| [1, 2, 3 + index % 3]));
+        let single =
+            fc3d_history((0..12).map(|index| [[1, 2, 3], [1, 3, 4], [1, 2, 4]][index % 3]));
+        for (history, bankers) in [(pair, vec![1, 2]), (single, vec![1])] {
+            let plans = fc3d_plans("group6", Form::Dantuo, 600, &history);
+            for plan in &plans {
+                let zone = &plan.structure.as_ref().unwrap().zones[0];
+                assert_eq!((zone.fixed.len(), zone.pool.len()), (bankers.len(), 3));
+                assert_eq!(plan.tickets.len(), 3);
+                assert!(plan.version.ends_with("-dantuo-adaptive-v1"));
+            }
+            assert_eq!(plans[0].structure.as_ref().unwrap().zones[0].fixed, bankers);
+        }
+    }
+
+    #[test]
+    fn fc3d_positional_compound_widens_the_position_with_the_flattest_history() {
+        for wide in 0..3 {
+            // Two positions always repeat one digit. The third one cycles through all ten.
+            let history = fc3d_history((0..20).map(|index| {
+                let mut main = [7, 7, 7];
+                main[wide] = index % 10;
+                main
+            }));
+            let plans = fc3d_plans("direct", Form::Multiple, 1000, &history);
+            for plan in &plans {
+                let zones = &plan.structure.as_ref().unwrap().zones;
+                for (position, zone) in zones.iter().enumerate() {
+                    assert_eq!(zone.pool.len(), if position == wide { 5 } else { 1 });
+                }
+                assert_eq!(plan.cost, 1000);
+                assert_eq!(plan.budget_limits, [1000]);
+                assert!(plan.version.ends_with("-multiple-adaptive-v1"));
+            }
+            for (position, zone) in plans[0]
+                .structure
+                .as_ref()
+                .unwrap()
+                .zones
+                .iter()
+                .enumerate()
+            {
+                if position != wide {
+                    assert_eq!(zone.pool, [7]);
+                }
+            }
+        }
     }
 
     #[test]

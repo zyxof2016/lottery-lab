@@ -298,111 +298,119 @@ fn generate_structured(
     let mut plan = reference_plan(request)?;
     let mut rng = request.rng(form.code());
     let mut pool_evidence = Vec::new();
-    let zones = specs
-        .into_iter()
-        .map(|spec| {
-            if recent_fc3d {
-                let (zone, evidence) = fc3d_pool::select(request, &plan, spec, kind);
-                pool_evidence.push(evidence);
-                return zone;
-            }
-            let mut values = Vec::new();
-            let mut sources = BTreeMap::new();
-            let mut add = |number, source: &str| {
-                if (spec.min..=spec.max).contains(&number) && !sources.contains_key(&number) {
-                    values.push(number);
-                    sources.insert(number, source.to_owned());
-                }
-            };
+    let mut total_score = None;
+    let zones: Vec<_> = if recent_fc3d {
+        let selected = fc3d_pool::select(request, &plan, kind, &specs);
+        pool_evidence = selected.evidence;
+        total_score = Some(selected.total);
+        selected.zones
+    } else {
+        specs
+            .into_iter()
+            .map(|spec| {
+                let mut values = Vec::new();
+                let mut sources = BTreeMap::new();
+                let mut add = |number, source: &str| {
+                    if (spec.min..=spec.max).contains(&number) && !sources.contains_key(&number) {
+                        values.push(number);
+                        sources.insert(number, source.to_owned());
+                    }
+                };
 
-            if request.role != Role::Baseline {
-                if automatic && spec.fixed > 0 {
-                    for (number, count) in adaptive::rank(&plan, &spec, kind)
-                        .into_iter()
-                        .take(adaptive::distinct_bankers(&spec, kind))
-                    {
-                        let source = if plan.trace.main_ranks.is_empty() {
-                            let target = if kind == StructureKind::Group3 && spec.fixed == 2 {
-                                "重号"
+                if request.role != Role::Baseline {
+                    if automatic && spec.fixed > 0 {
+                        for (number, count) in adaptive::rank(&plan, &spec, kind)
+                            .into_iter()
+                            .take(adaptive::distinct_bankers(&spec, kind))
+                        {
+                            let source = if plan.trace.main_ranks.is_empty() {
+                                let target = if kind == StructureKind::Group3 && spec.fixed == 2 {
+                                    "重号"
+                                } else {
+                                    "号码"
+                                };
+                                format!("按胆码频次排序，{count} 注策略参考票包含该{target}")
                             } else {
-                                "号码"
+                                format!(
+                                    "按胆码频次排序，近 {} 期出现 {count} 次",
+                                    plan.trace.sample_size.unwrap_or_default()
+                                )
                             };
-                            format!("按胆码频次排序，{count} 注策略参考票包含该{target}")
-                        } else {
-                            format!(
-                                "按胆码频次排序，近 {} 期出现 {count} 次",
-                                plan.trace.sample_size.unwrap_or_default()
-                            )
-                        };
-                        add(number, &source);
+                            add(number, &source);
+                        }
+                    }
+                    if matches!(spec.field, Field::Main) {
+                        for row in &plan.trace.main_ranks {
+                            add(
+                                row.number,
+                                &format!(
+                                    "红球频次榜第 {} 名，样本出现 {} 次",
+                                    row.rank, row.occurrences
+                                ),
+                            );
+                        }
+                    }
+                    for (i, ticket) in plan.tickets.iter().enumerate() {
+                        let source = format!("首次出现在策略参考第 {} 注", i + 1);
+                        match spec.field {
+                            Field::Main => {
+                                ticket.main.iter().copied().for_each(|n| add(n, &source))
+                            }
+                            Field::Extra => {
+                                ticket.extra.iter().copied().for_each(|n| add(n, &source))
+                            }
+                            Field::Position(i) => add(ticket.main[i], &source),
+                        }
                     }
                 }
-                if matches!(spec.field, Field::Main) {
-                    for row in &plan.trace.main_ranks {
-                        add(
-                            row.number,
-                            &format!(
-                                "红球频次榜第 {} 名，样本出现 {} 次",
-                                row.rank, row.occurrences
-                            ),
-                        );
+                let reference = values.clone();
+                let mut rest: Vec<_> = (spec.min..=spec.max).map(|n| (rng.next(), n)).collect();
+                rest.sort_unstable();
+                let source = if request.role == Role::Baseline {
+                    "由期次种子抽取"
+                } else {
+                    "参考号码不足，由期次种子补位"
+                };
+                for (_, number) in rest {
+                    if let std::collections::btree_map::Entry::Vacant(entry) = sources.entry(number)
+                    {
+                        values.push(number);
+                        entry.insert(source.to_owned());
                     }
                 }
-                for (i, ticket) in plan.tickets.iter().enumerate() {
-                    let source = format!("首次出现在策略参考第 {} 注", i + 1);
-                    match spec.field {
-                        Field::Main => ticket.main.iter().copied().for_each(|n| add(n, &source)),
-                        Field::Extra => ticket.extra.iter().copied().for_each(|n| add(n, &source)),
-                        Field::Position(i) => add(ticket.main[i], &source),
-                    }
+                let duplicate = usize::from(kind == StructureKind::Group3 && spec.fixed == 2);
+                values.truncate(spec.total - duplicate);
+                let mut pool = values.split_off(spec.fixed - duplicate);
+                if duplicate == 1 {
+                    values.push(values[0]);
                 }
-            }
-            let reference = values.clone();
-            let mut rest: Vec<_> = (spec.min..=spec.max).map(|n| (rng.next(), n)).collect();
-            rest.sort_unstable();
-            let source = if request.role == Role::Baseline {
-                "由期次种子抽取"
-            } else {
-                "参考号码不足，由期次种子补位"
-            };
-            for (_, number) in rest {
-                if let std::collections::btree_map::Entry::Vacant(entry) = sources.entry(number) {
-                    values.push(number);
-                    entry.insert(source.to_owned());
+                let picks = values
+                    .iter()
+                    .map(|&number| (number, true))
+                    .chain(pool.iter().map(|&number| (number, false)))
+                    .map(|(number, banker)| PoolPick {
+                        number,
+                        banker,
+                        source: sources[&number].clone(),
+                    })
+                    .collect();
+                pool_evidence.push(PoolEvidence {
+                    label: spec.label.into(),
+                    picks,
+                    reference,
+                    capped: vec![],
+                });
+                values.sort_unstable();
+                pool.sort_unstable();
+                NumberZone {
+                    label: spec.label.into(),
+                    fixed: values,
+                    pool,
+                    take: spec.take,
                 }
-            }
-            let duplicate = usize::from(kind == StructureKind::Group3 && spec.fixed == 2);
-            values.truncate(spec.total - duplicate);
-            let mut pool = values.split_off(spec.fixed - duplicate);
-            if duplicate == 1 {
-                values.push(values[0]);
-            }
-            let picks = values
-                .iter()
-                .map(|&number| (number, true))
-                .chain(pool.iter().map(|&number| (number, false)))
-                .map(|(number, banker)| PoolPick {
-                    number,
-                    banker,
-                    source: sources[&number].clone(),
-                })
-                .collect();
-            pool_evidence.push(PoolEvidence {
-                label: spec.label.into(),
-                picks,
-                reference,
-                capped: vec![],
-            });
-            values.sort_unstable();
-            pool.sort_unstable();
-            NumberZone {
-                label: spec.label.into(),
-                fixed: values,
-                pool,
-                take: spec.take,
-            }
-        })
-        .collect();
+            })
+            .collect()
+    };
     let structure = TicketStructure {
         label: label.into(),
         kind,
@@ -440,9 +448,9 @@ fn generate_structured(
     if request.role == Role::Baseline {
         plan.name = "同票型随机对照".into();
         reasons.push("在各号码区或数字位置内均匀选取号码，使用相同票型和注数。".into());
-    } else if recent_fc3d {
+    } else if let Some(total) = total_score {
         reasons.push(format!(
-            "按「{}」重算原号码池，分数接近的候选在分界处按期次种子选取。",
+            "按「{}」给全部合法组合计分。同规格的全部号码搭配中，这一组展开后的 {count} 注合计 {total} 分，为最高。",
             plan.name
         ));
     } else {
@@ -506,15 +514,19 @@ fn generate_structured(
     plan.reasons = reasons;
     plan.ticket_reasons = vec![ticket_reason.into(); count];
     let mut order = if recent_fc3d {
-        fc3d_pool::selection_order(form.is_dantuo(), ticket_reason)
+        fc3d_pool::selection_order(automatic, ticket_reason)
     } else {
         selection_order(request.game, request.role, Some(ticket_reason))
     };
     if request.game == Game::Kl8 && request.role != Role::Baseline {
         order.insert(1, "参考票同分时，优先取按期次种子最先抽到的候选。".into());
     }
-    if automatic {
-        if request.role != Role::Baseline && !recent_fc3d {
+    if automatic && request.game == Game::Fc3d {
+        if request.role == Role::Baseline {
+            order.insert(0, fc3d_pool::SHAPE_RULE.into());
+        }
+    } else if automatic {
+        if request.role != Role::Baseline {
             order[0] = if request.game == Game::Ssq {
                 "红球按频次排名取胆码和拖码，同频次顺序由期次种子确定。蓝球按参考票的入选次序取号。"
                     .into()
