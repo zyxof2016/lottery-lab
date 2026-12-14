@@ -521,7 +521,7 @@ fn generate_structured(
     plan.reasons = reasons;
     plan.ticket_reasons = vec![ticket_reason.into(); count];
     let mut order = match request.game {
-        Game::Fc3d if scored => fc3d_pool::selection_order(automatic, ticket_reason),
+        Game::Fc3d if scored => fc3d_pool::selection_order(request, automatic, ticket_reason),
         Game::Ssq if scored => ssq_pool::selection_order(request.role, automatic, ticket_reason),
         _ => selection_order(request.game, request.role, Some(ticket_reason)),
     };

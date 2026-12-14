@@ -44,6 +44,13 @@ pub fn single_order(game: Game, play: &str, role: Role, version: &str) -> Vec<St
         .map(str::to_owned)
         .collect();
     }
+    if game == Game::Fc3d && version == super::fc3d::FOLLOW_VERSION {
+        return vec![
+            "枚举本玩法全部合法组合。直选按位，组选按数字及重复次数。".into(),
+            super::fc3d::follow_rule(play == "direct"),
+            "按组合得分从高到低取前几名，得分相同按期次种子确定先后。".into(),
+        ];
+    }
     let challenger = role == Role::Challenger;
     let rules: &[&str] = match game {
         Game::Ssq => &[

@@ -71,6 +71,7 @@ function RankedCandidates({ plan }: { plan: Plan }) {
   const search = grouped && text.length === 3 ? [...text].sort().join('') : text
   const selected = new Set(plan.tickets.map(ticket => ticket.main.join('')))
   const reference = trace.referenceSum
+  const bonus = trace.digitScores?.some(row => row.sumBonus > 0)
   const rows = trace.rankedCodes.map((code, index) => ({ code, index }))
     .filter(row => !search || row.code.startsWith(search))
   return <details className="ranking">
@@ -79,14 +80,14 @@ function RankedCandidates({ plan }: { plan: Plan }) {
       value={query} onChange={event => setQuery(event.target.value)} placeholder="输入 3 位数字" /></label>
     {rows.length > 16 && <p className="rank-limit">显示前 16 项。输入完整组合可查任一名次。</p>}
     {rows.length ? <div className="table-wrap"><table><thead><tr><th>排名</th><th>组合</th>
-      {trace.digitScores?.length ? <><th>频次和</th><th>和值加分</th><th>总分</th></> :
+      {trace.digitScores?.length ? bonus ? <><th>频次和</th><th>和值加分</th><th>总分</th></> : <th>得分</th> :
         reference != null && <><th>和值距离</th><th>跨度</th></>}
       <th>入选</th></tr></thead>
       <tbody>{rows.slice(0, 16).map(({ code, index }) => {
         const score = trace.digitScores?.[index]
         const digits = [...code].map(Number)
         return <tr key={code}><td>{index + 1}</td><td>{code}</td>
-          {score ? <><td>{score.digitFrequency}</td><td>{score.sumBonus}</td><td>{score.digitFrequency + score.sumBonus}</td></> :
+          {score ? bonus ? <><td>{score.digitFrequency}</td><td>{score.sumBonus}</td><td>{score.digitFrequency + score.sumBonus}</td></> : <td>{score.digitFrequency}</td> :
             reference != null && <><td>{Math.abs(digits.reduce((a, b) => a + b, 0) - reference)}</td><td>{Math.max(...digits) - Math.min(...digits)}</td></>}
           <td>{selected.has(code) ? '是' : '—'}</td></tr>
       })}</tbody>

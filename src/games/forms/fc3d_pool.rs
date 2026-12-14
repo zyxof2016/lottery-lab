@@ -1,6 +1,6 @@
 use super::{Field, Selected, ZoneSpec, sizing::adaptive};
 use crate::{
-    domain::{NumberZone, Plan, PoolEvidence, PoolPick, StructureKind},
+    domain::{NumberZone, Plan, PoolEvidence, PoolPick, Role, StructureKind},
     games::{Request, fc3d},
 };
 use std::cmp::Reverse;
@@ -18,8 +18,8 @@ pub(super) fn select(
 ) -> Selected {
     let search = Search::new(request, plan, kind, specs);
     let (zones, total) = search.best();
-    let frequency = fc3d::frequency(request, true);
-    let evidence = search.evidence(&zones, &frequency);
+    let scores = fc3d::scores(request, true);
+    let evidence = search.evidence(&zones, &scores, request.role == Role::Challenger);
     let zones = zones
         .iter()
         .zip(specs)
@@ -220,7 +220,7 @@ impl<'a> Search<'a> {
         (pools.iter().map(|&pool| (0, pool)).collect(), total)
     }
 
-    fn evidence(&self, zones: &[Zone], frequency: &fc3d::Frequency) -> Vec<PoolEvidence> {
+    fn evidence(&self, zones: &[Zone], scores: &fc3d::Scores, follow: bool) -> Vec<PoolEvidence> {
         let total = self.total(zones);
         zones
             .iter()
@@ -240,20 +240,20 @@ impl<'a> Search<'a> {
                                 && self.contains(zones, code)
                         })
                         .fold((0, 0), |(count, sum), &(_, score)| (count + 1, sum + score));
-                    let weighted = match position {
-                        Some(i) => format!(
-                            "{}加权出现 {} 次",
-                            spec.label,
-                            frequency.digits[i][usize::from(digit)]
-                        ),
-                        None => format!(
-                            "各位置加权共出现 {} 次",
-                            frequency
-                                .digits
-                                .iter()
-                                .map(|row| row[usize::from(digit)])
-                                .sum::<usize>()
-                        ),
+                    // A zone without a position covers every position of the play.
+                    let score: usize = match position {
+                        Some(i) => scores.digits[i][usize::from(digit)],
+                        None => scores
+                            .digits
+                            .iter()
+                            .map(|row| row[usize::from(digit)])
+                            .sum(),
+                    };
+                    let weighted = match (position, follow) {
+                        (Some(_), true) => format!("{}跟随分 {score}", spec.label),
+                        (None, true) => format!("各位置跟随分共 {score}"),
+                        (Some(_), false) => format!("{}加权出现 {score} 次", spec.label),
+                        (None, false) => format!("各位置加权共出现 {score} 次"),
                     };
                     let pick = PoolPick {
                         number: digit,
@@ -304,14 +304,20 @@ impl<'a> Search<'a> {
 
 pub(super) const SHAPE_RULE: &str = "同成本有多种规格时，比较主策略在各规格下能达到的最高总分，取最高的规格。同分时胆拖优先少胆，定位复式优先默认分配。";
 
-pub(super) fn selection_order(automatic: bool, ticket_reason: &str) -> Vec<String> {
-    let mut order = vec![format!(
-        "用近 36 期给本玩法的全部合法组合计分，最近 {} 期的权重为其余期次的 {} 倍。实验策略另加加权和值频次，直选乘 {}，组选乘 {}。",
-        fc3d::RECENT_DRAWS,
-        fc3d::RECENT_WEIGHT,
-        fc3d::SUM_WEIGHT,
-        fc3d::GROUP_SUM_WEIGHT
-    )];
+pub(super) fn selection_order(
+    request: &Request<'_>,
+    automatic: bool,
+    ticket_reason: &str,
+) -> Vec<String> {
+    let mut order = vec![if request.role == Role::Challenger {
+        fc3d::follow_rule(request.play == "direct")
+    } else {
+        format!(
+            "用近 36 期给本玩法的全部合法组合计分，最近 {} 期的权重为其余期次的 {} 倍。",
+            fc3d::RECENT_DRAWS,
+            fc3d::RECENT_WEIGHT
+        )
+    }];
     if automatic {
         order.push(SHAPE_RULE.into());
     }
@@ -429,6 +435,38 @@ mod tests {
                     assert_eq!(evidence.picks.len(), zone.fixed.len() + zone.pool.len());
                 }
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn evidence_of_a_zone_without_positions_adds_up_every_position() -> anyhow::Result<()> {
+        let history = history();
+        let shape = sizing::prepare(Game::Fc3d, "direct", Form::Dantuo, "1:3")?;
+        for role in [Role::Primary, Role::Challenger] {
+            let request = Request {
+                game: Game::Fc3d,
+                issue: "2026041",
+                play: "direct",
+                count: 8,
+                role,
+                sample: 0,
+                history: &history,
+            };
+            let plan = reference_plan(&request)?;
+            let selected = select(&request, &plan, shape.kind, &shape.specs);
+            let banker = &selected.evidence[0].picks[0];
+            let rows = fc3d::scores(&request, true).digits;
+            let score: usize = rows.iter().map(|row| row[usize::from(banker.number)]).sum();
+            assert!(rows[1..].iter().flatten().any(|&value| value > 0));
+            assert!(
+                banker.source.contains(&format!(
+                    "共{} {score}",
+                    if role == Role::Primary { "出现" } else { "" }
+                )),
+                "{}",
+                banker.source
+            );
         }
         Ok(())
     }

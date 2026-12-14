@@ -1,10 +1,10 @@
-use super::{Request, baseline};
+use super::{Request, baseline, digit_hits};
 use crate::domain::{Diagnosis, DigitScore, Draw, Outcome, Plan, Role, Ticket, Trace};
 
 pub(super) const RECENT_DRAWS: usize = 8;
 pub(super) const RECENT_WEIGHT: usize = 3;
-pub(super) const SUM_WEIGHT: usize = 2;
-pub(super) const GROUP_SUM_WEIGHT: usize = 3 * SUM_WEIGHT;
+pub(super) const FOLLOW_WINDOW: usize = 90;
+pub(super) const FOLLOW_VERSION: &str = "follow-v1";
 
 fn shape(digits: &[u8]) -> usize {
     digits
@@ -40,18 +40,20 @@ pub(super) fn generate_reference(request: &Request<'_>) -> Plan {
     generate_ranked(request, true)
 }
 
-pub(super) struct Frequency {
-    /// Weighted digit counts by position for direct play. Group plays pool every position in row 0.
+pub(super) struct Scores {
+    /// Digit scores by position for direct play. Group plays pool every position in row 0.
     pub(super) digits: [[usize; 10]; 3],
-    sums: [usize; 28],
     sample: usize,
 }
 
-pub(super) fn frequency(request: &Request<'_>, emphasize_recent: bool) -> Frequency {
+/// The main strategy counts recent appearances. The experimental one follows the latest draw.
+pub(super) fn scores(request: &Request<'_>, emphasize_recent: bool) -> Scores {
+    if request.role == Role::Challenger {
+        return follow(request);
+    }
     let direct = request.play == "direct";
-    let mut frequency = Frequency {
+    let mut scores = Scores {
         digits: [[0; 10]; 3],
-        sums: [0; 28],
         sample: 0,
     };
     for (index, draw) in request.history.iter().rev().take(36).enumerate() {
@@ -61,12 +63,58 @@ pub(super) fn frequency(request: &Request<'_>, emphasize_recent: bool) -> Freque
             1
         };
         for (position, &digit) in draw.main.iter().enumerate() {
-            frequency.digits[if direct { position } else { 0 }][digit as usize] += weight;
+            scores.digits[if direct { position } else { 0 }][digit as usize] += weight;
         }
-        frequency.sums[draw.main.iter().map(|&digit| digit as usize).sum::<usize>()] += weight;
-        frequency.sample += 1;
+        scores.sample += 1;
     }
-    frequency
+    scores
+}
+
+/// How the experimental strategy turns the latest draw into digit scores.
+pub(super) fn follow_rule(direct: bool) -> String {
+    if direct {
+        format!(
+            "在近 {FOLLOW_WINDOW} 期里找出与上期开奖同位数字相同的期次，相同 1、2、3 位的权重为 1、8、27。把它们下一期各位置开出的数字按权重累加，得到每个位置各数字的跟随分。组合得分是三个位置的跟随分之和。"
+        )
+    } else {
+        format!(
+            "在近 {FOLLOW_WINDOW} 期里找出与上期开奖有相同数字的期次，相同 1、2、3 个的权重为 1、8、27。把它们下一期开出的数字按权重累加，得到各数字的跟随分。组合得分是所含数字的跟随分之和，重号计两次。"
+        )
+    }
+}
+
+/// Digits two draws share: at the same position for direct play, in any order for group plays.
+fn similarity(direct: bool, a: &[u8], b: &[u8]) -> usize {
+    if direct {
+        return digit_hits(a, b);
+    }
+    let count = |digits: &[u8], digit| digits.iter().filter(|&&n| n == digit).count();
+    (0..=9)
+        .map(|digit| count(a, digit).min(count(b, digit)))
+        .sum()
+}
+
+/// Weights each earlier draw by the cube of its similarity to the latest draw, then counts the
+/// digits of the draw that came right after it. A new draw replaces the whole table, so the
+/// picks do not carry over from one issue to the next.
+fn follow(request: &Request<'_>) -> Scores {
+    let direct = request.play == "direct";
+    let start = request.history.len().saturating_sub(FOLLOW_WINDOW);
+    let window = &request.history[start..];
+    let mut scores = Scores {
+        digits: [[0; 10]; 3],
+        sample: window.len(),
+    };
+    let Some(latest) = window.last() else {
+        return scores;
+    };
+    for pair in window.windows(2) {
+        let weight = similarity(direct, &pair[0].main, &latest.main).pow(3);
+        for (position, &digit) in pair[1].main.iter().enumerate() {
+            scores.digits[if direct { position } else { 0 }][digit as usize] += weight;
+        }
+    }
+    scores
 }
 
 fn generate_ranked(request: &Request<'_>, emphasize_recent: bool) -> Plan {
@@ -91,38 +139,24 @@ fn generate_ranked(request: &Request<'_>, emphasize_recent: bool) -> Plan {
     let mut rng = request.rng("position-ranking");
     let challenger = request.role == Role::Challenger;
     let direct = request.play == "direct";
-    let Frequency {
+    let Scores {
         digits: frequency,
-        sums: sum_frequency,
         sample,
-    } = frequency(request, emphasize_recent);
+    } = scores(request, emphasize_recent);
 
-    // Group plays pool three positions into each digit count. The compound reference scales the
-    // sum term to match, so it keeps the share it has in direct play.
-    let sum_weight = if emphasize_recent && !direct {
-        GROUP_SUM_WEIGHT
-    } else {
-        SUM_WEIGHT
-    };
     let mut ranking: Vec<_> = legal
         .into_iter()
         .map(|digits| {
-            let digit_score: usize = digits
+            let score: usize = digits
                 .iter()
                 .enumerate()
                 .map(|(i, &digit)| frequency[if direct { i } else { 0 }][digit as usize])
                 .sum();
-            let sum = digits.iter().map(|&digit| digit as usize).sum::<usize>();
-            let sum_bonus = if challenger {
-                sum_frequency[sum] * sum_weight
-            } else {
-                0
-            };
             let parts = DigitScore {
-                digit_frequency: digit_score,
-                sum_bonus,
+                digit_frequency: score,
+                sum_bonus: 0,
             };
-            (digits, digit_score + sum_bonus, rng.next(), parts)
+            (digits, score, rng.next(), parts)
         })
         .collect();
     ranking.sort_by_key(|(_, score, tie, _)| (std::cmp::Reverse(*score), *tie));
@@ -131,7 +165,7 @@ fn generate_ranked(request: &Request<'_>, emphasize_recent: bool) -> Plan {
         .iter()
         .take(request.count)
         .enumerate()
-        .map(|(i, (digits, score, _, parts))| {
+        .map(|(i, (digits, score, _, _))| {
             let values = digits
                 .iter()
                 .enumerate()
@@ -140,20 +174,15 @@ fn generate_ranked(request: &Request<'_>, emphasize_recent: bool) -> Plan {
                 })
                 .collect::<Vec<_>>()
                 .join("＋");
-            let sum: usize = digits.iter().map(|&digit| digit as usize).sum();
-            let bonus = if challenger {
-                format!(
-                    "，和值 {sum} 出现 {} 次，加 {} 分",
-                    sum_frequency[sum], parts.sum_bonus
-                )
-            } else {
-                String::new()
-            };
             format!(
-                "组合 {} 排第 {}。数字频次为 {values}，合计 {}{bonus}，总分 {score}。",
+                "组合 {} 排第 {}。{}为 {values}，总分 {score}。",
                 code(digits),
                 i + 1,
-                parts.digit_frequency
+                if challenger {
+                    "各数字的跟随分"
+                } else {
+                    "数字频次"
+                }
             )
         })
         .collect();
@@ -163,28 +192,38 @@ fn generate_ranked(request: &Request<'_>, emphasize_recent: bool) -> Plan {
         .map(|(digits, _, _, _)| Ticket::new(digits.clone(), vec![]))
         .collect();
     let space = ranking.len();
+    let basis = match request.history.last() {
+        Some(latest) if challenger => format!(
+            "上期开出 {}。在近 {sample} 期里找{}的期次，统计它们下一期{}开出的数字，相同越多权重越高。",
+            code(&latest.main),
+            if direct {
+                "同位数字与它相同"
+            } else {
+                "与它有相同数字"
+            },
+            if direct { "各位置" } else { "" }
+        ),
+        _ if challenger => "暂无开奖样本，各组合同分，按期次种子排序。".into(),
+        _ => format!(
+            "以近 {sample} 期的{}数字出现次数为排序依据。",
+            if direct { "对应位置" } else { "全位置" }
+        ),
+    };
     request.plan(
-        match (emphasize_recent, challenger) {
-            (true, true) => "近期频次与和值",
-            (true, false) => "近期数字加权",
-            (false, true) => "和值对照",
+        match (challenger, emphasize_recent) {
+            (true, _) => "相似期跟随",
+            (false, true) => "近期数字加权",
             (false, false) => "数字频次排序",
         },
-        match (emphasize_recent, challenger) {
-            (true, true) => "sum-recent-v3",
-            (true, false) => "digits-recent-v3",
-            (false, true) => "sum-v1",
+        match (challenger, emphasize_recent) {
+            (true, _) => FOLLOW_VERSION,
+            (false, true) => "digits-recent-v3",
             (false, false) => "digits-v1",
         },
         tickets,
         vec![
             format!("独立枚举本玩法全部 {space} 种合法组合。"),
-            format!(
-                "以近 {} 期的{}数字出现次数{}为排序依据。",
-                sample,
-                if direct { "对应位置" } else { "全位置" },
-                if challenger { "及和值频次" } else { "" }
-            ),
+            basis,
             theoretical,
         ],
         explanation,
@@ -271,11 +310,6 @@ pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {
             .map(|row| {
                 let cutoff = plan.trace.digit_scores.get(plan.tickets.len() - 1);
                 let score = row.digit_frequency + row.sum_bonus;
-                let bonus = if plan.role == Role::Challenger {
-                    format!("、和值加分 {}", row.sum_bonus)
-                } else {
-                    String::new()
-                };
                 let cutoff_note = cutoff
                     .map(|last| {
                         let minimum = last.digit_frequency + last.sum_bonus;
@@ -289,10 +323,19 @@ pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {
                         }
                     })
                     .unwrap_or_default();
-                format!(
-                    "数字频次和 {}{bonus}，总分 {score}。{cutoff_note}",
-                    row.digit_frequency
-                )
+                if plan.version.contains(FOLLOW_VERSION) {
+                    format!("各数字跟随分合计 {score}。{cutoff_note}")
+                } else if plan.role == Role::Challenger {
+                    format!(
+                        "数字频次和 {}、和值加分 {}，总分 {score}。{cutoff_note}",
+                        row.digit_frequency, row.sum_bonus
+                    )
+                } else {
+                    format!(
+                        "数字频次和 {}，总分 {score}。{cutoff_note}",
+                        row.digit_frequency
+                    )
+                }
             })
             .unwrap_or_default();
         return vec![Diagnosis::new(
@@ -310,4 +353,92 @@ pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {
         "抽样未覆盖",
         format!("均匀随机对照没有抽到组合 {target}。"),
     )]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::Game;
+
+    fn history(draws: impl Iterator<Item = [u8; 3]>) -> Vec<Draw> {
+        draws
+            .enumerate()
+            .map(|(index, main)| Draw {
+                game: Game::Fc3d,
+                issue: Game::Fc3d.issue_for(2026, index as u32 + 1),
+                date: "2026-01-01".parse().unwrap(),
+                main: main.to_vec(),
+                extra: vec![],
+                special: None,
+                prizes: Default::default(),
+                source: "fixture".into(),
+                pool: None,
+            })
+            .collect()
+    }
+
+    fn challenger(play: &str, issue: &str, history: &[Draw]) -> Plan {
+        generate(&Request {
+            game: Game::Fc3d,
+            issue,
+            play,
+            count: 8,
+            role: Role::Challenger,
+            sample: 0,
+            history,
+        })
+    }
+
+    #[test]
+    fn similarity_counts_positions_for_direct_play_and_digits_for_group_plays() {
+        assert_eq!(similarity(true, &[1, 2, 3], &[3, 2, 1]), 1);
+        assert_eq!(similarity(false, &[1, 2, 3], &[3, 2, 1]), 3);
+        assert_eq!(similarity(false, &[1, 1, 2], &[1, 2, 2]), 2);
+        assert_eq!(similarity(false, &[7, 7, 7], &[7, 0, 7]), 2);
+    }
+
+    #[test]
+    fn experimental_strategy_picks_what_followed_draws_like_the_latest() {
+        // 123 is always followed by 654, and 654 by 123.
+        let draws =
+            history((0..11).map(|index| if index % 2 == 0 { [1, 2, 3] } else { [6, 5, 4] }));
+        for (latest, direct, group) in [(11, [6, 5, 4], [4, 5, 6]), (10, [1, 2, 3], [1, 2, 3])] {
+            let history = &draws[..latest];
+            let plan = challenger("direct", "2026012", history);
+            assert_eq!(plan.tickets[0].main, direct);
+            assert_eq!(plan.version, "fc3d-follow-v1");
+            assert_eq!(plan.trace.selection_order.len(), 3);
+            assert_eq!(
+                challenger("group6", "2026012", history).tickets[0].main,
+                group
+            );
+        }
+    }
+
+    #[test]
+    fn experimental_tickets_do_not_carry_over_between_issues() {
+        let mut rng = crate::games::Random::new("fc3d-follow-fixture");
+        let draws = history((0..140).map(|_| std::array::from_fn(|_| rng.index(10) as u8)));
+        for play in ["direct", "group3", "group6"] {
+            let plans: Vec<_> = (FOLLOW_WINDOW..draws.len())
+                .map(|index| {
+                    let issue = Game::Fc3d.issue_for(2026, index as u32 + 1);
+                    challenger(play, &issue, &draws[index - FOLLOW_WINDOW..index]).tickets
+                })
+                .collect();
+            let pairs = plans.len() - 1;
+            let kept: usize = plans
+                .windows(2)
+                .map(|pair| {
+                    pair[1]
+                        .iter()
+                        .filter(|ticket| pair[0].contains(ticket))
+                        .count()
+                })
+                .sum();
+            assert!(plans.windows(2).all(|pair| pair[0] != pair[1]), "{play}");
+            // Fewer than one ticket in four repeats the issue before.
+            assert!(kept * 4 < pairs * 8, "{play} kept {kept} of {}", pairs * 8);
+        }
+    }
 }
