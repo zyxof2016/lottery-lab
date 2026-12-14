@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertCircle, CalendarClock, CheckCircle2, FolderOpen, LoaderCircle } from 'lucide-react'
 import type { BudgetOption, Draw, DrawNumbers, Form, FormOption, Game, GameOverview, Play, Role, Ticket, TicketStructure } from './types'
 
@@ -60,24 +60,39 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
 type Remote<T> = { data: T | undefined; error: string | null; loading: boolean }
 type RequestState<T> = Remote<T> & { key: string | null; path: string | null }
 
-export function useRemote<T>(path: string | null, version = ''): Remote<T> {
+export function useRemote<T>(path: string | null, version = '', {
+  keepFilters = false, cacheSize = 0,
+}: { keepFilters?: boolean; cacheSize?: number } = {}): Remote<T> {
+  const recent = useRef(new Map<string, T>())
   const key = path === null ? null : path + '|' + version
   const [state, setState] = useState<RequestState<T>>({ key: null, path: null, data: undefined, error: null, loading: false })
   useEffect(() => {
-    if (!path) return
+    if (!path || !key) return
+    if (recent.current.has(key)) {
+      setState({ key, path, data: recent.current.get(key), error: null, loading: false })
+      return
+    }
     const controller = new AbortController()
     api<T>(path, { signal: controller.signal }).then(data => {
-      if (!controller.signal.aborted) setState({ key, path, data, error: null, loading: false })
+      if (controller.signal.aborted) return
+      if (cacheSize > 0) {
+        const cache = recent.current
+        const oldest = cache.keys().next().value
+        if (cache.size >= cacheSize && oldest) cache.delete(oldest)
+        cache.set(key, data)
+      }
+      setState({ key, path, data, error: null, loading: false })
     }).catch(error => {
       if (!controller.signal.aborted) setState(current => ({
         key, path, data: current.path === path ? current.data : undefined, error: error.message, loading: false,
       }))
     })
     return () => controller.abort()
-  }, [key, path])
+  }, [key, path, cacheSize])
 
   if (state.key === key) return state
-  if (state.path === path && state.data !== undefined) {
+  const sameResource = keepFilters && path && state.path?.split('?')[0] === path.split('?')[0]
+  if ((state.path === path || sameResource) && state.data !== undefined) {
     return { data: state.data, error: null, loading: true }
   }
   return { data: undefined, error: null, loading: !!path }
@@ -140,8 +155,25 @@ export function PanelHeading({ title, meta, action }: { title: string; meta?: Re
   </header>
 }
 
+export function filterSearch(search: string, updates: Record<string, string | number | undefined>) {
+  const params = new URLSearchParams(search)
+  for (const [name, value] of Object.entries(updates)) {
+    if (value == null) params.delete(name)
+    else params.set(name, String(value))
+  }
+  return params.size ? '?' + params : ''
+}
+
 export function GameTabs({ game, onChange }: { game: Game; onChange: (game: Game) => void }) {
-  return <div className="game-tabs" aria-label="选择彩种">
+  const tabs = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const container = tabs.current
+    const selected = container?.querySelector<HTMLElement>('.selected')
+    if (container && selected && container.scrollWidth > container.clientWidth) {
+      container.scrollLeft = selected.offsetLeft - (container.clientWidth - selected.offsetWidth) / 2
+    }
+  }, [game])
+  return <div ref={tabs} className="game-tabs" aria-label="选择彩种">
     {(Object.keys(games) as Game[]).map(item => <button type="button" key={item} className={game === item ? 'selected' : ''} onClick={() => onChange(item)} aria-pressed={item === game}>
       <GameMark game={item} /> {games[item].label}
     </button>)}
@@ -200,7 +232,7 @@ export function FormSelect({ forms, value, onChange }: { forms: FormOption[]; va
 export function BudgetSelect({ budgets, budget, onChange }: {
   budgets: BudgetOption[]; budget: BudgetOption; onChange: (cost: number) => void
 }) {
-  return <label><span>每期成本</span><select aria-label="每期成本" value={budget.cost} onChange={event => onChange(Number(event.target.value))}>
+  return <label className="cost-filter"><span>每期成本</span><select aria-label="每期成本" value={budget.cost} onChange={event => onChange(Number(event.target.value))}>
     {budgets.map(item => <option key={item.cost} value={item.cost}>{money(item.cost)} · {item.ticketCount} 注{item.isDefault ? '（默认）' : ''}{item.presetLabel ? ' · ' + item.presetLabel : ''}{item.budgetLimits?.length ? ' · 上限 ' + item.budgetLimits.map(money).join('/') : ''}</option>)}
   </select></label>
 }
@@ -216,8 +248,10 @@ export function StructureSummary({ structure, game, winning, action }: {
   structure: TicketStructure; game: Game; winning?: DrawNumbers; action?: ReactNode
 }) {
   return <section className="ticket-structure" aria-label="票型号码">
-    <header className="structure-heading"><h3>{structure.label}</h3>{action}</header>
-    {winning && <NumberHitLegend special={winning.special != null} />}
+    <header className="structure-heading">
+      <h3>{structure.label}</h3>{action}
+      {winning && <NumberHitLegend special={winning.special != null} />}
+    </header>
     <div className="structure-zones">
       {structure.zones.map((zone, index) => {
         const position = structure.kind === 'positions' && index < games[game].positions.length

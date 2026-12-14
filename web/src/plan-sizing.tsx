@@ -58,14 +58,20 @@ function quote(config: Sizing, game: Game, form: Form, edits: Size[]) {
 
 const bounds = (min: number, max: number) => (min === max ? String(min) : min + '–' + max) + ' 个'
 
-export function PlanSizing({ game, play, form, generating, clear, apply }: {
-  game: Game; play: string; form: Form; generating: boolean; clear: () => void; apply: (sizes: string) => void
+export function PlanSizing({ game, play, form, generating, sizes, clear, apply }: {
+  game: Game; play: string; form: Form; generating: boolean; sizes?: string; clear: () => void; apply: (sizes: string) => void
 }) {
   const options = useRemote<Sizing>('/api/preview/sizing?' + new URLSearchParams({ game, play, form }))
   const [draft, setDraft] = useState<Size[]>()
+  const restored = sizes?.split(',').map(pair => {
+    const [fixed, pool] = pair.split(':')
+    return { fixed, pool }
+  })
+  const saved = restored && restored.length === options.data?.zones.length &&
+    restored.every(size => size.fixed && size.pool) ? restored : undefined
   return <section className="panel plan-sizing" aria-label="自定义号码个数">
     <PanelHeading title="自定义号码个数" meta={options.data && options.data.label + ' · 成本上限 ' + money(options.data.maxCost)} />
-    {options.data ? <SizeEditor config={options.data} game={game} form={form} generating={generating} draft={draft}
+    {options.data ? <SizeEditor config={options.data} game={game} form={form} generating={generating} draft={saved ?? draft}
       update={value => { setDraft(value); clear() }} apply={apply} /> :
       <Empty title="暂无可选数量" loading={options.loading} error={options.error} />}
   </section>

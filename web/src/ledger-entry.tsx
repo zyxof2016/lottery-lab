@@ -46,7 +46,7 @@ export function PlanPurchaseDialog({ selection, ledger, close, onSaved }: {
   const { plan, issue, playLabel } = selection
   const game = issue.game
   const single = (plan.form || 'single') === 'single'
-  const [selected, setSelected] = useState<number[]>([])
+  const [selected, setSelected] = useState(() => single ? plan.tickets.map((_, index) => index) : [])
   const [times, setTimes] = useState('1')
   const [paid, setPaid] = useState('')
   const [error, setError] = useState('')
@@ -104,7 +104,7 @@ export function PlanPurchaseDialog({ selection, ledger, close, onSaved }: {
       </div>
       <p className="ledger-context">已选 {tickets.length} 组 · {Number.isFinite(estimated) ? money(estimated) : money(0)}。实付金额留空时按票面计算。</p>
       {error && <div className="inline-alert" role="alert">{error}</div>}
-      <SaveFooter busy={busy} close={close} />
+      <SaveFooter busy={busy} disabled={!tickets.length} close={close} />
     </form>
   </BookDialog>
 }

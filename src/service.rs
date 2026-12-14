@@ -15,7 +15,7 @@ use anyhow::Context;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
@@ -88,7 +88,22 @@ impl Calendar {
     }
 }
 
+#[derive(PartialEq)]
+struct ComparisonKey {
+    game: Game,
+    play: String,
+    form: Form,
+    cost: Option<Money>,
+    historical: bool,
+    limit: usize,
+    revisions: usize,
+    archives: usize,
+}
+
+type ComparisonSlot = Arc<Mutex<Option<Arc<Comparison>>>>;
+
 pub struct Lab {
+    comparisons: Mutex<VecDeque<(ComparisonKey, ComparisonSlot)>>,
     store: Mutex<Store>,
     official: Official,
     calendar: Calendar,
@@ -105,6 +120,7 @@ impl Lab {
             calendar: Calendar::load(&data_dir.join("calendar.json"))?,
             statuses: Mutex::new(BTreeMap::new()),
             sync_lock: tokio::sync::Mutex::new(()),
+            comparisons: Mutex::default(),
         }))
     }
 
@@ -159,23 +175,7 @@ impl Lab {
         for game in Game::ALL {
             let lab = self.clone();
             tasks.spawn(async move {
-                let count = if lab
-                    .store()
-                    .ok()
-                    .and_then(|db| db.draw_counts(game).ok())
-                    .unwrap_or_default()
-                    .0
-                    < 100
-                {
-                    120
-                } else {
-                    35
-                };
-                let result = lab
-                    .official
-                    .history(game, count)
-                    .await
-                    .and_then(|draws| lab.store()?.ingest(&draws, Utc::now()));
+                let result = lab.refresh_game(game).await;
                 let mut statuses = lab.statuses.lock().unwrap();
                 let status = statuses.entry(game).or_default();
                 status.attempted_at = Some(now);
@@ -200,6 +200,18 @@ impl Lab {
             }
         }
         true
+    }
+
+    async fn refresh_game(self: &Arc<Self>, game: Game) -> anyhow::Result<usize> {
+        let lab = self.clone();
+        let (count, _) =
+            tokio::task::spawn_blocking(move || lab.store()?.draw_counts(game)).await??;
+        let draws = self
+            .official
+            .history(game, if count < 100 { 120 } else { 35 })
+            .await?;
+        let lab = self.clone();
+        tokio::task::spawn_blocking(move || lab.store()?.ingest(&draws, Utc::now())).await?
     }
 
     pub fn overview(&self, now: DateTime<Utc>) -> anyhow::Result<Overview> {
@@ -397,6 +409,57 @@ impl Lab {
     }
 
     pub fn compare(
+        &self,
+        game: Game,
+        play: &str,
+        scope: ReviewScope,
+        limit: usize,
+    ) -> anyhow::Result<Arc<Comparison>> {
+        let (form, cost, historical) = match &scope {
+            ReviewScope::Historical(budget) => (budget.form, Some(budget.option.cost), true),
+            ReviewScope::Archived { form, cost } => (*form, *cost, false),
+        };
+        // Draws and archives are append-only. A correction adds a revision even
+        // when the latest issue number stays the same.
+        let key = {
+            let db = self.store()?;
+            ComparisonKey {
+                game,
+                play: play.to_owned(),
+                form,
+                cost,
+                historical,
+                limit,
+                revisions: db.draw_counts(game)?.1,
+                archives: if historical {
+                    0
+                } else {
+                    db.archive_count(game)?
+                },
+            }
+        };
+        let slot = {
+            let mut cache = self.comparisons.lock().unwrap();
+            if let Some((_, entry)) = cache.iter().find(|(k, _)| *k == key) {
+                entry.clone()
+            } else {
+                let entry = ComparisonSlot::default();
+                cache.push_front((key, entry.clone()));
+                cache.truncate(64);
+                entry
+            }
+        };
+        // Coalesce identical requests without holding the database or global cache lock.
+        let mut cached = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(result) = cached.as_ref() {
+            return Ok(result.clone());
+        }
+        let result = Arc::new(self.compute_comparison(game, play, scope, limit)?);
+        *cached = Some(result.clone());
+        Ok(result)
+    }
+
+    fn compute_comparison(
         &self,
         game: Game,
         play: &str,
@@ -650,6 +713,7 @@ impl ComparisonRow {
                     cost: result.cost,
                     prize: result.prize,
                     best_main: result.best_main,
+                    best_extra: result.best_extra,
                     ticket_count: result.outcomes.len(),
                 })
                 .collect(),
@@ -668,6 +732,7 @@ struct ComparisonValue {
     cost: u64,
     prize: Option<u64>,
     best_main: usize,
+    best_extra: usize,
     ticket_count: usize,
 }
 
@@ -779,7 +844,40 @@ mod tests {
             calendar: Calendar::default(),
             statuses: Mutex::new(BTreeMap::new()),
             sync_lock: tokio::sync::Mutex::new(()),
+            comparisons: Mutex::default(),
         })
+    }
+
+    #[test]
+    fn comparisons_cache_by_scope_and_invalidate_on_corrections() -> anyhow::Result<()> {
+        let lab = lab_fixture()?;
+        let game = Game::Fc3d;
+        let replay = |limit| {
+            let budget = budgets::list(game, "direct", Form::Single)?.remove(0);
+            lab.compare(game, "direct", ReviewScope::Historical(budget), limit)
+        };
+        let first = replay(20)?;
+        assert!(Arc::ptr_eq(&first, &replay(20)?));
+        assert!(!Arc::ptr_eq(&first, &replay(30)?));
+        let mut draw = Draw {
+            game,
+            issue: "2026321".into(),
+            date: "2026-12-01".parse()?,
+            main: vec![1, 2, 3],
+            extra: vec![],
+            special: None,
+            prizes: BTreeMap::new(),
+            source: "fixture".into(),
+            pool: None,
+        };
+        lab.store()?
+            .ingest(std::slice::from_ref(&draw), Utc::now())?;
+        let latest = replay(20)?;
+        assert!(!Arc::ptr_eq(&first, &latest));
+        draw.main.reverse();
+        lab.store()?.ingest(&[draw], Utc::now())?;
+        assert!(!Arc::ptr_eq(&latest, &replay(20)?));
+        Ok(())
     }
 
     #[test]
@@ -922,6 +1020,21 @@ mod tests {
             ..prior
         };
         lab.store()?.ingest(&[result], next.draw_at)?;
+        let mut compact = lab.store()?.archive(game, &next.issue)?.unwrap();
+        let selection = crate::ArchiveQuery {
+            compact: true,
+            form: Some(Form::DantuoBoth),
+            role: Some(Role::Challenger),
+            cost: Some(alternate.option.cost),
+            play: None,
+        };
+        let menu = crate::select_plan(&mut compact, &selection).ok().unwrap();
+        assert_eq!(menu.len() * 3, snapshot.archive.capture.plans.len());
+        assert_eq!(compact.archive.digest, snapshot.archive.digest);
+        assert_eq!(compact.archive.capture.plans.len(), 1);
+        assert_eq!(compact.results.len(), 1);
+        assert_eq!(compact.results[0].role, Role::Challenger);
+        assert_eq!(compact.results[0].cost, alternate.option.cost);
         let live = lab.compare(
             game,
             game.default_play(),

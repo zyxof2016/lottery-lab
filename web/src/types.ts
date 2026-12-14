@@ -99,6 +99,7 @@ export type PlanResult = {
   outcomes: Outcome[]
   diagnoses: Diagnosis[]
 }
+export type ArchiveOption = BudgetOption & { play: string; form: Form; formLabel: string; zoneLabel?: string }
 export type ArchiveDetail = {
   archive: {
     capture: {
@@ -125,6 +126,7 @@ export type ComparisonValue = {
   cost: number
   prize: number | null
   bestMain: number
+  bestExtra: number
   ticketCount: number
 }
 export type ValidationStrategy = {

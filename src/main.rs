@@ -10,12 +10,12 @@ mod validation;
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{StatusCode, Uri, header::CACHE_CONTROL},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use chrono::Utc;
-use domain::{Diagnosis, Form, Game, Money, Role};
+use domain::{Diagnosis, Form, Game, Money, Plan, Role};
 use games::forms::{
     manual::{self, EntryNumbers},
     sizing::{
@@ -56,8 +56,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/sync", post(sync))
         .with_state(lab);
     let app = Router::new()
-        .nest("/api", api)
-        .fallback_service(ServeDir::new(web));
+        .fallback_service(ServeDir::new(web))
+        .layer(axum::middleware::map_response(static_headers))
+        .nest("/api", api);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     println!("Lottery Lab · http://{}", listener.local_addr()?);
     axum::serve(listener, app)
@@ -68,8 +69,29 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn static_headers(uri: Uri, mut response: Response) -> Response {
+    if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
+        // Vite emits content-hashed bundles and fonts in /assets.
+        let policy = if uri.path().starts_with("/assets/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, policy.parse().unwrap());
+    }
+    response
+}
+
 struct ApiError(StatusCode, String);
 type ApiResult = Result<Response, ApiError>;
+
+async fn blocking(work: impl FnOnce() -> ApiResult + Send + 'static) -> ApiResult {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(anyhow::Error::from)?
+}
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -149,10 +171,107 @@ struct ArchiveExplanation {
     diagnoses: Option<Vec<Diagnosis>>,
 }
 
+#[derive(Default, Deserialize)]
+struct ArchiveQuery {
+    #[serde(default)]
+    compact: bool,
+    play: Option<String>,
+    form: Option<Form>,
+    role: Option<Role>,
+    cost: Option<Money>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ArchiveOption {
+    play: String,
+    form: Form,
+    form_label: String,
+    cost: Money,
+    ticket_count: usize,
+    is_default: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    budget_limits: Vec<Money>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preset_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zone_label: Option<String>,
+}
+
+impl From<&Plan> for ArchiveOption {
+    fn from(plan: &Plan) -> Self {
+        let structure = plan.structure.as_ref();
+        Self {
+            play: plan.play.clone(),
+            form: plan.form,
+            form_label: structure.map_or_else(|| "单式".into(), |s| s.label.clone()),
+            cost: plan.cost,
+            ticket_count: plan.tickets.len(),
+            is_default: !plan.extra_budget,
+            budget_limits: plan.budget_limits.clone(),
+            preset_label: plan.preset_label.clone(),
+            zone_label: structure.filter(|_| plan.form.is_multiple()).map(|s| {
+                s.zones
+                    .iter()
+                    .map(|z| format!("{} {} 个", z.label, z.pool.len()))
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            }),
+        }
+    }
+}
+
+// Resolve filters against this issue's actual presets, including legacy archives.
+fn select_plan(
+    detail: &mut store::ArchiveDetail,
+    query: &ArchiveQuery,
+) -> Result<Vec<ArchiveOption>, ApiError> {
+    let capture = &mut detail.archive.capture;
+    let options: Vec<_> = capture
+        .plans
+        .iter()
+        .filter(|p| p.role == Role::Primary)
+        .map(ArchiveOption::from)
+        .collect();
+    let play = query
+        .play
+        .as_deref()
+        .filter(|play| options.iter().any(|p| p.play == *play))
+        .unwrap_or_else(|| capture.issue.game.default_play());
+    let form = query
+        .form
+        .filter(|form| options.iter().any(|p| p.play == play && p.form == *form))
+        .unwrap_or_default();
+    let mut budgets = options.iter().filter(|p| p.play == play && p.form == form);
+    let choice = budgets
+        .clone()
+        .find(|p| Some(p.cost) == query.cost)
+        .or_else(|| budgets.find(|p| p.is_default))
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "本期没有可用的冻结方案。".into()))?;
+    let role = query.role.unwrap_or(Role::Primary);
+    capture
+        .plans
+        .retain(|p| p.play == play && p.form == form && p.role == role && p.cost == choice.cost);
+    let plan = capture
+        .plans
+        .first()
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "本期没有该策略的冻结方案。".into()))?;
+    detail.results.retain(|r| {
+        r.play == play
+            && r.form == form
+            && r.role == role
+            && r.cost == choice.cost
+            && r.version == plan.version
+    });
+    Ok(options)
+}
+
 #[derive(Serialize)]
 struct ArchiveView {
     #[serde(flatten)]
     detail: store::ArchiveDetail,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    options: Option<Vec<ArchiveOption>>,
     explanations: Vec<ArchiveExplanation>,
     guides: BTreeMap<String, calculator::Guide>,
 }
@@ -187,31 +306,37 @@ struct CalculatorInput {
 }
 
 async fn overview(State(lab): State<Arc<Lab>>) -> ApiResult {
-    Ok(Json(lab.overview(Utc::now())?).into_response())
+    blocking(move || Ok(Json(lab.overview(Utc::now())?).into_response())).await
 }
 
 async fn draws(State(lab): State<Arc<Lab>>, Query(query): Query<GameQuery>) -> ApiResult {
-    let rows = lab
-        .store()?
-        .history(query.game, query.limit.unwrap_or(30).clamp(1, 120))?;
-    Ok(Json(rows).into_response())
+    blocking(move || {
+        let rows = lab
+            .store()?
+            .history(query.game, query.limit.unwrap_or(30).clamp(1, 120))?;
+        Ok(Json(rows).into_response())
+    })
+    .await
 }
 
 async fn calculator_options(
     State(lab): State<Arc<Lab>>,
     Query(options): Query<CalculatorOptions>,
 ) -> ApiResult {
-    let schema = options.schema()?;
-    let draw = match &options.issue {
-        Some(issue) => Some(calculator_draw(&lab, options.game, issue)?),
-        None => None,
-    };
-    let guide = calculator::guide(
-        options.game,
-        options.play(),
-        draw.as_ref().map(|row| &row.draw),
-    );
-    Ok(Json(json!({ "schema": schema, "guide": guide, "draw": draw })).into_response())
+    blocking(move || {
+        let schema = options.schema()?;
+        let draw = match &options.issue {
+            Some(issue) => Some(calculator_draw(&lab, options.game, issue)?),
+            None => None,
+        };
+        let guide = calculator::guide(
+            options.game,
+            options.play(),
+            draw.as_ref().map(|row| &row.draw),
+        );
+        Ok(Json(json!({ "schema": schema, "guide": guide, "draw": draw })).into_response())
+    })
+    .await
 }
 
 fn calculator_draw(lab: &Lab, game: Game, issue: &str) -> Result<store::RecordedDraw, ApiError> {
@@ -224,15 +349,15 @@ async fn calculate_prize(
     State(lab): State<Arc<Lab>>,
     Json(input): Json<CalculatorInput>,
 ) -> ApiResult {
-    let options = input.options;
-    let schema = options.schema()?;
-    let issue = options
-        .issue
-        .as_deref()
-        .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "请选择开奖期次。".into()))?;
-    let draw = calculator_draw(&lab, options.game, issue)?;
-    let result = tokio::task::spawn_blocking(move || {
-        calculator::calculate(
+    blocking(move || {
+        let options = input.options;
+        let schema = options.schema()?;
+        let issue = options
+            .issue
+            .as_deref()
+            .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "请选择开奖期次。".into()))?;
+        let draw = calculator_draw(&lab, options.game, issue)?;
+        let result = calculator::calculate(
             options.play(),
             options.form.unwrap_or_default(),
             &schema,
@@ -240,11 +365,10 @@ async fn calculate_prize(
             input.multiplier.unwrap_or(1),
             draw,
         )
+        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
+        Ok(Json(result).into_response())
     })
     .await
-    .map_err(anyhow::Error::from)?
-    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
-    Ok(Json(result).into_response())
 }
 
 #[derive(Deserialize)]
@@ -258,177 +382,196 @@ async fn ledger_check(
     Query(query): Query<LedgerCheckQuery>,
     Json(input): Json<ledger::Purchase>,
 ) -> ApiResult {
-    let draw = lab.store()?.draw(input.game, &input.issue)?;
-    let result = tokio::task::spawn_blocking(move || input.check(draw, query.winning_offset))
-        .await
-        .map_err(anyhow::Error::from)?
-        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
-    Ok(Json(result).into_response())
+    blocking(move || {
+        let draw = lab.store()?.draw(input.game, &input.issue)?;
+        let result = input
+            .check(draw, query.winning_offset)
+            .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
+        Ok(Json(result).into_response())
+    })
+    .await
 }
 
 async fn preview(State(lab): State<Arc<Lab>>, Query(query): Query<PlanQuery>) -> ApiResult {
-    let play = query
-        .play
-        .as_deref()
-        .unwrap_or_else(|| query.game.default_play());
-    let count = query.count.unwrap_or(games::ARCHIVE_TICKETS);
-    if !(1..=12).contains(&count) || !query.game.plays().iter().any(|(id, _)| id == play) {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "请选择有效玩法及 1 至 12 注。".into(),
-        ));
-    }
-    let form = query.form.unwrap_or_default();
-    if !games::forms::options(query.game, play)
-        .iter()
-        .any(|(id, _)| *id == form)
-    {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "所选玩法不支持这个票型。".into(),
-        ));
-    }
-    if query
-        .cost
-        .is_some_and(|cost| cost > games::forms::MAX_RECOMMENDED_COST)
-    {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "单个推荐方案的总成本上限为 {} 元。",
-                games::forms::MAX_RECOMMENDED_COST / 100
-            ),
-        ));
-    }
-    if query.cost.is_some() && (query.sizes.is_some() || form == Form::Single) {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "请选择自动留档成本或自定义号码个数。".into(),
-        ));
-    }
-    let selection = query
-        .sizes
-        .as_deref()
-        .map(|sizes| sizing::prepare(query.game, play, form, sizes))
-        .transpose()
-        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
-    let budget = query
-        .cost
-        .map(|cost| replay_budget(query.game, play, form, Some(cost)))
-        .transpose()?;
-    let sizing = match (&selection, &budget) {
-        (Some(selection), _) => PreviewSizing::Custom(selection),
-        (_, Some(budget)) => PreviewSizing::Budget(budget),
-        _ => PreviewSizing::Default,
-    };
-    let mut result = lab.preview(
-        query.game,
-        play,
-        form,
-        count,
-        query.role.unwrap_or(Role::Primary),
-        sizing,
-    )?;
-    if let Some(row) = &mut result
-        && row.plan.trace.selection_order.is_empty()
-    {
-        row.plan.trace.selection_order = games::legacy_order(query.game, &row.plan);
-    }
-    Ok(Json(result).into_response())
+    blocking(move || {
+        let play = query
+            .play
+            .as_deref()
+            .unwrap_or_else(|| query.game.default_play());
+        let count = query.count.unwrap_or(games::ARCHIVE_TICKETS);
+        if !(1..=12).contains(&count) || !query.game.plays().iter().any(|(id, _)| id == play) {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "请选择有效玩法及 1 至 12 注。".into(),
+            ));
+        }
+        let form = query.form.unwrap_or_default();
+        if !games::forms::options(query.game, play)
+            .iter()
+            .any(|(id, _)| *id == form)
+        {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "所选玩法不支持这个票型。".into(),
+            ));
+        }
+        if query
+            .cost
+            .is_some_and(|cost| cost > games::forms::MAX_RECOMMENDED_COST)
+        {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "单个推荐方案的总成本上限为 {} 元。",
+                    games::forms::MAX_RECOMMENDED_COST / 100
+                ),
+            ));
+        }
+        if query.cost.is_some() && (query.sizes.is_some() || form == Form::Single) {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "请选择自动留档成本或自定义号码个数。".into(),
+            ));
+        }
+        let selection = query
+            .sizes
+            .as_deref()
+            .map(|sizes| sizing::prepare(query.game, play, form, sizes))
+            .transpose()
+            .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
+        let budget = query
+            .cost
+            .map(|cost| replay_budget(query.game, play, form, Some(cost)))
+            .transpose()?;
+        let sizing = match (&selection, &budget) {
+            (Some(selection), _) => PreviewSizing::Custom(selection),
+            (_, Some(budget)) => PreviewSizing::Budget(budget),
+            _ => PreviewSizing::Default,
+        };
+        let mut result = lab.preview(
+            query.game,
+            play,
+            form,
+            count,
+            query.role.unwrap_or(Role::Primary),
+            sizing,
+        )?;
+        if let Some(row) = &mut result
+            && row.plan.trace.selection_order.is_empty()
+        {
+            row.plan.trace.selection_order = games::legacy_order(query.game, &row.plan);
+        }
+        Ok(Json(result).into_response())
+    })
+    .await
 }
 
 async fn preview_sizing(Query(query): Query<SizingQuery>) -> ApiResult {
-    let play = query
-        .play
-        .as_deref()
-        .unwrap_or_else(|| query.game.default_play());
-    let options = sizing::options(query.game, play, query.form)
-        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
-    Ok(Json(options).into_response())
+    blocking(move || {
+        let play = query
+            .play
+            .as_deref()
+            .unwrap_or_else(|| query.game.default_play());
+        let options = sizing::options(query.game, play, query.form)
+            .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
+        Ok(Json(options).into_response())
+    })
+    .await
 }
 
 async fn archives(State(lab): State<Arc<Lab>>, Query(query): Query<GameQuery>) -> ApiResult {
-    let rows = lab
-        .store()?
-        .archive_rows(query.game, query.limit.unwrap_or(40).clamp(1, 100))?;
-    Ok(Json(rows).into_response())
+    blocking(move || {
+        let rows = lab
+            .store()?
+            .archive_rows(query.game, query.limit.unwrap_or(40).clamp(1, 100))?;
+        Ok(Json(rows).into_response())
+    })
+    .await
 }
 
 async fn archive_budgets(
     State(lab): State<Arc<Lab>>,
     Query(query): Query<ArchiveBudgetQuery>,
 ) -> ApiResult {
-    let archived = query.archived;
-    let query = query.sizing;
-    let (play, form) = review_options(query.game, query.play, Some(query.form))?;
-    let mut options: BTreeMap<_, _> = budgets::list(query.game, &play, form)?
-        .into_iter()
-        .map(|budget| (budget.option.cost, budget.option))
-        .collect();
-    if archived && query.game == Game::Kl8 {
-        let costs = tokio::task::spawn_blocking(move || {
-            lab.store()?.archived_costs(query.game, &play, form)
-        })
-        .await
-        .map_err(anyhow::Error::from)??;
-        for (cost, ticket_count) in costs {
-            options.entry(cost).or_insert(budgets::BudgetOption {
-                cost,
-                ticket_count,
-                is_default: false,
-                budget_limits: vec![],
-            });
+    blocking(move || {
+        let archived = query.archived;
+        let query = query.sizing;
+        let (play, form) = review_options(query.game, query.play, Some(query.form))?;
+        let mut options: BTreeMap<_, _> = budgets::list(query.game, &play, form)?
+            .into_iter()
+            .map(|budget| (budget.option.cost, budget.option))
+            .collect();
+        if archived && query.game == Game::Kl8 {
+            let costs = lab.store()?.archived_costs(query.game, &play, form)?;
+            for (cost, ticket_count) in costs {
+                options.entry(cost).or_insert(budgets::BudgetOption {
+                    cost,
+                    ticket_count,
+                    is_default: false,
+                    budget_limits: vec![],
+                });
+            }
         }
-    }
-    Ok(Json(options.into_values().collect::<Vec<_>>()).into_response())
+        Ok(Json(options.into_values().collect::<Vec<_>>()).into_response())
+    })
+    .await
 }
 
 async fn archive(
     State(lab): State<Arc<Lab>>,
     Path((game, issue)): Path<(Game, String)>,
+    Query(query): Query<ArchiveQuery>,
 ) -> ApiResult {
-    let detail = lab
-        .store()?
-        .archive(game, &issue)?
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "该期没有冻结档案。".into()))?;
-    let mut guides = BTreeMap::new();
-    let mut explanations = Vec::new();
-    for plan in &detail.archive.capture.plans {
-        if let Some(draw) = &detail.draw {
-            guides
-                .entry(plan.play.clone())
-                .or_insert_with(|| calculator::guide(game, &plan.play, Some(&draw.draw)));
-        }
-        if plan.trace.selection_order.is_empty() {
-            let diagnoses = detail
-                .draw
-                .as_ref()
-                .filter(|_| {
-                    detail.results.iter().any(|row| {
-                        row.play == plan.play
-                            && row.form == plan.form
-                            && row.role == plan.role
-                            && row.cost == plan.cost
-                            && row.version == plan.version
+    blocking(move || {
+        let mut detail = lab
+            .store()?
+            .archive(game, &issue)?
+            .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "该期没有冻结档案。".into()))?;
+        let options = query
+            .compact
+            .then(|| select_plan(&mut detail, &query))
+            .transpose()?;
+        let mut guides = BTreeMap::new();
+        let mut explanations = Vec::new();
+        for plan in &detail.archive.capture.plans {
+            if let Some(draw) = &detail.draw {
+                guides
+                    .entry(plan.play.clone())
+                    .or_insert_with(|| calculator::guide(game, &plan.play, Some(&draw.draw)));
+            }
+            if plan.trace.selection_order.is_empty() {
+                let diagnoses = detail
+                    .draw
+                    .as_ref()
+                    .filter(|_| {
+                        detail.results.iter().any(|row| {
+                            row.play == plan.play
+                                && row.form == plan.form
+                                && row.role == plan.role
+                                && row.cost == plan.cost
+                                && row.version == plan.version
+                        })
                     })
-                })
-                .map(|draw| games::diagnose(plan, &draw.draw));
-            explanations.push(ArchiveExplanation {
-                play: plan.play.clone(),
-                form: plan.form,
-                role: plan.role,
-                cost: plan.cost,
-                selection_order: games::legacy_order(game, plan),
-                diagnoses,
-            });
+                    .map(|draw| games::diagnose(plan, &draw.draw));
+                explanations.push(ArchiveExplanation {
+                    play: plan.play.clone(),
+                    form: plan.form,
+                    role: plan.role,
+                    cost: plan.cost,
+                    selection_order: games::legacy_order(game, plan),
+                    diagnoses,
+                });
+            }
         }
-    }
-    Ok(Json(ArchiveView {
-        detail,
-        explanations,
-        guides,
+        Ok(Json(ArchiveView {
+            detail,
+            options,
+            explanations,
+            guides,
+        })
+        .into_response())
     })
-    .into_response())
+    .await
 }
 
 fn review_options(
@@ -454,35 +597,34 @@ fn review_options(
 }
 
 async fn comparison(State(lab): State<Arc<Lab>>, Query(query): Query<CompareQuery>) -> ApiResult {
-    let (play, form) = review_options(query.game, query.play, query.form)?;
-    if query
-        .cost
-        .is_some_and(|cost| cost == 0 || cost > i64::MAX as Money)
-    {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "请选择有效的成本档。".into(),
-        ));
-    }
-    let scope = if query.historical.unwrap_or(false) {
-        ReviewScope::Historical(replay_budget(query.game, &play, form, query.cost)?)
-    } else {
-        ReviewScope::Archived {
-            form,
-            cost: query.cost,
+    blocking(move || {
+        let (play, form) = review_options(query.game, query.play, query.form)?;
+        if query
+            .cost
+            .is_some_and(|cost| cost == 0 || cost > i64::MAX as Money)
+        {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "请选择有效的成本档。".into(),
+            ));
         }
-    };
-    let result = tokio::task::spawn_blocking(move || {
-        lab.compare(
+        let scope = if query.historical.unwrap_or(false) {
+            ReviewScope::Historical(replay_budget(query.game, &play, form, query.cost)?)
+        } else {
+            ReviewScope::Archived {
+                form,
+                cost: query.cost,
+            }
+        };
+        let result = lab.compare(
             query.game,
             &play,
             scope,
             query.limit.unwrap_or(20).clamp(1, 50),
-        )
+        )?;
+        Ok(Json(result.as_ref()).into_response())
     })
     .await
-    .map_err(anyhow::Error::from)??;
-    Ok(Json(result).into_response())
 }
 
 async fn replay(
@@ -490,22 +632,24 @@ async fn replay(
     Path((game, issue)): Path<(Game, String)>,
     Query(query): Query<ReplayQuery>,
 ) -> ApiResult {
-    let (play, form) = review_options(game, query.play, query.form)?;
-    let budget = replay_budget(game, &play, form, query.cost)?;
-    let result = tokio::task::spawn_blocking(move || {
-        lab.replay(
-            game,
-            &issue,
-            &play,
-            &budget,
-            query.role.unwrap_or(Role::Primary),
-            query.limit.unwrap_or(20).clamp(1, 50),
-        )
+    blocking(move || {
+        let (play, form) = review_options(game, query.play, query.form)?;
+        let budget = replay_budget(game, &play, form, query.cost)?;
+        let result = lab
+            .replay(
+                game,
+                &issue,
+                &play,
+                &budget,
+                query.role.unwrap_or(Role::Primary),
+                query.limit.unwrap_or(20).clamp(1, 50),
+            )?
+            .ok_or_else(|| {
+                ApiError(StatusCode::NOT_FOUND, "该期不在当前历史回放范围内。".into())
+            })?;
+        Ok(Json(result).into_response())
     })
     .await
-    .map_err(anyhow::Error::from)??
-    .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "该期不在当前历史回放范围内。".into()))?;
-    Ok(Json(result).into_response())
 }
 
 fn replay_budget(
@@ -522,8 +666,11 @@ fn replay_budget(
 
 async fn sync(State(lab): State<Arc<Lab>>) -> ApiResult {
     let refreshed = lab.refresh().await;
-    Ok(
-        Json(json!({"refreshed": refreshed, "overview": lab.overview(Utc::now())?}))
-            .into_response(),
-    )
+    blocking(move || {
+        Ok(
+            Json(json!({"refreshed": refreshed, "overview": lab.overview(Utc::now())?}))
+                .into_response(),
+        )
+    })
+    .await
 }

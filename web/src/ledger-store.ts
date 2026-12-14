@@ -16,6 +16,7 @@ type Check = { count: number; cost: number; settlement: Settlement | null }
 export type PurchaseRecord = Purchase & Check & { id: string; savedAt: string; paid: number; received: number | null }
 
 const storageKey = 'lottery-lab.purchase-ledger.v1'
+const backupKey = storageKey + '.last-export'
 const forms: Form[] = ['single', 'multiple', 'multiple_front', 'multiple_back', 'multiple_both', 'dantuo', 'dantuo_front', 'dantuo_back', 'dantuo_both']
 
 export function readAmount(text: string, fallback: number | null) {
@@ -114,10 +115,21 @@ function loadBook() {
 
 export function useLedger() {
   const [book, setBook] = useState(loadBook)
+  const [deleted, setDeleted] = useState<PurchaseRecord[]>([])
+  const [lastExport, setLastExport] = useState(() => {
+    try { return localStorage.getItem(backupKey) } catch { return null }
+  })
+
+  useEffect(() => {
+    if (!deleted.length) return
+    const timer = window.setTimeout(() => setDeleted([]), 12_000)
+    return () => clearTimeout(timer)
+  }, [deleted])
 
   useEffect(() => {
     function reload(event: StorageEvent) {
       if (event.key === storageKey || event.key === null) setBook(loadBook())
+      if (event.key === backupKey || event.key === null) setLastExport(event.newValue)
     }
     window.addEventListener('storage', reload)
     return () => window.removeEventListener('storage', reload)
@@ -148,7 +160,20 @@ export function useLedger() {
   }
 
   function remove(id: string) {
-    change(current => current.filter(row => row.id !== id))
+    let removed: PurchaseRecord | undefined
+    change(current => {
+      removed = current.find(row => row.id === id)
+      return current.filter(row => row.id !== id)
+    })
+    if (removed) setDeleted([...deleted, removed])
+  }
+
+  function undoRemove() {
+    const row = deleted.at(-1)
+    if (!row) return
+    change(current => current.some(item => item.id === row.id) ? current :
+      [...current, row].sort((a, b) => b.savedAt.localeCompare(a.savedAt)))
+    setDeleted(deleted.slice(0, -1))
   }
 
   async function restore(file: File) {
@@ -172,12 +197,15 @@ export function useLedger() {
     const url = URL.createObjectURL(new Blob([encodeBook(book.records)], { type: 'application/json' }))
     const link = document.createElement('a')
     link.href = url
-    link.download = 'lottery-lab-ledger.json'
+    const timestamp = new Date().toISOString()
+    link.download = 'lottery-lab-ledger-' + timestamp.slice(0, 10) + '.json'
     link.click()
+    setLastExport(timestamp)
+    try { localStorage.setItem(backupKey, timestamp) } catch { /* Export works without metadata. */ }
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
-  return { ...book, add, edit, remove, restore, download }
+  return { ...book, add, edit, remove, undoRemove, deleted: deleted.at(-1), lastExport, restore, download }
 }
 
 export type Ledger = ReturnType<typeof useLedger>

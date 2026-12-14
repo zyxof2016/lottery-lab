@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, Download, Plus, WalletCards } from 'lucide-react'
+import { ChevronDown, Download, HardDrive, Plus, Undo2, WalletCards } from 'lucide-react'
 import { EditPurchaseDialog, ManualPurchaseDialog } from './ledger-entry'
 import { checkPurchase, type Ledger, type PurchaseRecord, type Settlement } from './ledger-store'
 import { Empty, fullTime, games, PanelHeading } from './shared'
@@ -83,13 +83,12 @@ export function LedgerPage({ ledger, game, overview, refreshKey, notice }: {
     }
   }
 
-  function deleteRecord(row: PurchaseRecord) {
-    if (!window.confirm('删除第 ' + row.issue + ' 期这笔购买记录？')) return
+  function updateRecord(action: () => void) {
     try {
-      ledger.remove(row.id)
-      notice('已删除这笔记录。')
+      notice('')
+      action()
     } catch (error) {
-      notice(error instanceof Error ? error.message : '删除失败。')
+      notice(error instanceof Error ? error.message : '账本更新失败。')
     }
   }
 
@@ -112,6 +111,12 @@ export function LedgerPage({ ledger, game, overview, refreshKey, notice }: {
         <input type="file" accept=".json,application/json" hidden ref={fileInput} onChange={event => void restore(event.target.files?.[0])} />
       </div>
     </div>
+    <p className="backup-note"><HardDrive size={16} /><span>账本仅保存在此浏览器，换设备或清理数据前请导出备份。
+      {ledger.lastExport && Number.isFinite(Date.parse(ledger.lastExport)) && ' 上次导出于 ' + fullTime(ledger.lastExport)}
+    </span></p>
+    {ledger.deleted && <div className="toast" role="status">已删除第 {ledger.deleted.issue} 期记录
+      <button type="button" className="text-button" onClick={() => updateRecord(ledger.undoRemove)}><Undo2 size={15} />撤销删除</button>
+    </div>}
     <dl className="ledger-totals" aria-label="当前筛选汇总">
       <div className="panel ledger-total-prize">
         <dt>总中奖金额（税前）</dt>
@@ -124,7 +129,7 @@ export function LedgerPage({ ledger, game, overview, refreshKey, notice }: {
         <div className="panel" key={label}><dt>{label}</dt><dd>{money(value)}</dd></div>)}
     </dl>
     <section className="panel ledger-list">
-      <PanelHeading title="购买记录" meta={rows.length + ' 笔 · 账本保存在当前浏览器'} action={<span className="feature-icon"><WalletCards size={18} /></span>} />
+      <PanelHeading title="购买记录" meta={rows.length + ' 笔'} action={<span className="feature-icon"><WalletCards size={18} /></span>} />
       {problem && <div className="inline-alert ledger-check-alert" role="status">部分奖额暂未核对。<button type="button" className="text-button" onClick={retry}>重新核对</button></div>}
       {rows.length ? <>
         {rows.slice(0, limit).map(row => {
@@ -132,7 +137,7 @@ export function LedgerPage({ ledger, game, overview, refreshKey, notice }: {
           const latestIssue = overview?.find(item => item.game === row.game)?.latest?.issue
           return <PurchaseRow key={row.id} row={row} result={result}
             historical={!!latestIssue && latestIssue >= row.issue} checked={Object.hasOwn(results, row.id)} checkFailed={problem}
-            labels={overview?.find(item => item.game === row.game)?.plays} edit={() => setEditing(row)} remove={() => deleteRecord(row)} />
+            labels={overview?.find(item => item.game === row.game)?.plays} edit={() => setEditing(row)} remove={() => updateRecord(() => ledger.remove(row.id))} />
         })}
         {limit < rows.length && <div className="panel-tail"><button type="button" className="secondary" onClick={() => setLimit(value => value + 20)}>加载更多记录</button></div>}
       </> : <Empty title={ledger.records.length ? '没有匹配的购买记录' : '还没有购买记录'}>
@@ -155,6 +160,7 @@ function PurchaseRow({ row, result, historical, checked, checkFailed, labels, ed
   labels?: GameOverview['plays']; edit: () => void; remove: () => void
 }) {
   const [expanded, setExpanded] = useState(false)
+  const [confirming, setConfirming] = useState(false)
   const play = labels?.find(item => item.id === row.play)
   const form = play?.forms.find(item => item.id === row.form)?.label
   const formLabel = form || (row.form === 'single' ? '单式' : '组合票')
@@ -165,7 +171,7 @@ function PurchaseRow({ row, result, historical, checked, checkFailed, labels, ed
   else if (result) status = result.prize === null ? '奖额待公布' : result.wins > 0 ? '待兑奖' : '未中奖'
   else if (historical) status = checked ? '暂无该期开奖' : checkFailed ? '待重新核对' : '正在核对'
 
-  return <details className="ledger-row" onToggle={event => setExpanded(event.currentTarget.open)}>
+  return <details className="ledger-row" onToggle={event => { setExpanded(event.currentTarget.open); setConfirming(false) }}>
     <summary>
       <div><strong>{games[row.game].label} · 第 {row.issue} 期</strong><small>{source}
         {!!result?.wins && <b className="ledger-win-count"> · 中奖 {result.wins.toLocaleString('zh-CN')} 注</b>}</small></div>
@@ -187,7 +193,10 @@ function PurchaseRow({ row, result, historical, checked, checkFailed, labels, ed
       <p className="ledger-context">记账于 {fullTime(row.savedAt)}{row.numbers.kind === 'recommendation' ? ' · ' + row.numbers.version : ''}</p>
       <div className="ledger-row-actions">
         <button type="button" className="secondary" onClick={edit}>{row.received === null && result?.wins ? '记录兑奖到账' : '修改实际流水'}</button>
-        <button type="button" className="text-button ledger-delete" onClick={remove}>删除记录</button>
+        {confirming ? <>
+          <button type="button" className="secondary" onClick={() => setConfirming(false)}>取消</button>
+          <button type="button" className="text-button ledger-delete" onClick={remove}>确认删除</button>
+        </> : <button type="button" className="text-button ledger-delete" onClick={() => setConfirming(true)}>删除记录</button>}
       </div>
     </div>
   </details>

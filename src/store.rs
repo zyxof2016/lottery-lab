@@ -1,5 +1,5 @@
 use crate::{
-    domain::{Archive, Capture, Draw, Form, Game, Issue, Money, PlanResult, digest},
+    domain::{Archive, Capture, Draw, Form, Game, Issue, Money, PlanResult, Role, digest},
     games,
 };
 use chrono::{DateTime, Utc};
@@ -48,7 +48,7 @@ impl Store {
         Self::create(Connection::open_in_memory()?)
     }
 
-    fn create(connection: Connection) -> anyhow::Result<Self> {
+    fn create(mut connection: Connection) -> anyhow::Result<Self> {
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         connection.execute_batch(
             "PRAGMA journal_mode = WAL;
@@ -67,8 +67,47 @@ impl Store {
                  PRIMARY KEY (game, issue, revision),
                  FOREIGN KEY (game, issue) REFERENCES archives (game, issue),
                  FOREIGN KEY (game, issue, revision) REFERENCES draws (game, issue, revision)
-             );"
+             );
+             CREATE TABLE IF NOT EXISTS archive_summary (
+                 game TEXT NOT NULL, issue TEXT NOT NULL, date TEXT NOT NULL,
+                 frozen_at TEXT NOT NULL, digest TEXT NOT NULL,
+                 PRIMARY KEY (game, issue),
+                 FOREIGN KEY (game, issue) REFERENCES archives (game, issue)
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS archive_budgets (
+                 game TEXT NOT NULL, issue TEXT NOT NULL, play TEXT NOT NULL,
+                 form TEXT NOT NULL, cost INTEGER NOT NULL, tickets INTEGER NOT NULL,
+                 PRIMARY KEY (game, issue, play, form, cost),
+                 FOREIGN KEY (game, issue) REFERENCES archives (game, issue)
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS settlement_summary (
+                 game TEXT NOT NULL, issue TEXT NOT NULL, revision INTEGER NOT NULL, settled INTEGER NOT NULL,
+                 PRIMARY KEY (game, issue, revision),
+                 FOREIGN KEY (game, issue, revision) REFERENCES settlements (game, issue, revision)
+             ) WITHOUT ROWID;"
         )?;
+        // Backfill missing summaries only, including records written after a rollback.
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let mut missing = tx.prepare(
+                "SELECT a.payload, a.digest FROM archives a WHERE NOT EXISTS
+                 (SELECT 1 FROM archive_summary m WHERE m.game=a.game AND m.issue=a.issue)",
+            )?;
+            let mut rows = missing.query([])?;
+            while let Some(row) = rows.next()? {
+                let capture = from_db(row.get(0)?, 0)?;
+                index_capture(&tx, &capture, &row.get::<_, String>(1)?)?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO settlement_summary
+             SELECT game, issue, revision, NOT EXISTS (
+                 SELECT 1 FROM json_each(s.payload) r WHERE json_extract(r.value, '$.prize') IS NULL
+             ) FROM settlements s WHERE NOT EXISTS (
+                 SELECT 1 FROM settlement_summary m WHERE m.game=s.game AND m.issue=s.issue AND m.revision=s.revision
+             )", [],
+        )?;
+        tx.commit()?;
         Ok(Self(connection))
     }
 
@@ -116,6 +155,15 @@ impl Store {
                 tx.execute(
                     "INSERT INTO settlements VALUES (?, ?, ?, ?)",
                     params![game, draw.issue, revision, serde_json::to_string(&results)?],
+                )?;
+                tx.execute(
+                    "INSERT INTO settlement_summary VALUES (?, ?, ?, ?)",
+                    params![
+                        game,
+                        draw.issue,
+                        revision,
+                        results.iter().all(|r| r.prize.is_some())
+                    ],
                 )?;
             }
             changes += 1;
@@ -167,10 +215,14 @@ impl Store {
         }
         capture.frozen_at = now;
         let payload = serde_json::to_string(&capture)?;
+        let hash = digest(payload.as_bytes());
         let changed = tx.execute(
             "INSERT OR IGNORE INTO archives VALUES (?, ?, ?, ?)",
-            params![game, issue.issue, payload, digest(payload.as_bytes())],
+            params![game, issue.issue, payload, hash],
         )?;
+        if changed > 0 {
+            index_capture(&tx, &capture, &hash)?;
+        }
         tx.commit()?;
         Ok(changed > 0)
     }
@@ -185,16 +237,12 @@ impl Store {
 
     pub fn archive_rows(&self, game: Game, limit: usize) -> anyhow::Result<Vec<ArchiveRow>> {
         let mut query = self.0.prepare(
-            "SELECT a.issue, json_extract(a.payload, '$.issue.date'),
-                    json_extract(a.payload, '$.frozenAt'), a.digest, d.revision,
-                    s.payload IS NOT NULL AND NOT EXISTS (
-                        SELECT 1 FROM json_each(s.payload) r WHERE json_extract(r.value, '$.prize') IS NULL
-                    ),
-                    s.payload IS NULL AND d.revision IS NOT NULL
-             FROM archives a
+            "SELECT a.issue, a.date, a.frozen_at, a.digest, d.revision,
+                    COALESCE(s.settled, 0), s.revision IS NULL AND d.revision IS NOT NULL
+             FROM archive_summary a
              LEFT JOIN draws d ON d.game = a.game AND d.issue = a.issue AND d.revision =
                  (SELECT MAX(revision) FROM draws WHERE game = a.game AND issue = a.issue)
-             LEFT JOIN settlements s ON d.game = s.game AND d.issue = s.issue AND d.revision = s.revision
+             LEFT JOIN settlement_summary s ON d.game = s.game AND d.issue = s.issue AND d.revision = s.revision
              WHERE a.game = ? ORDER BY a.issue DESC LIMIT ?",
         )?;
         let rows = query.query_map(params![game.code(), limit], |row| {
@@ -218,12 +266,9 @@ impl Store {
         form: Form,
     ) -> anyhow::Result<Vec<(Money, usize)>> {
         let mut query = self.0.prepare(
-            "SELECT json_extract(p.value, '$.cost') AS cost, MAX(json_array_length(p.value, '$.tickets'))
-             FROM (SELECT payload FROM archives WHERE game = ?1 ORDER BY issue DESC LIMIT 50) a
-             JOIN json_each(a.payload, '$.plans') p
-             WHERE json_extract(p.value, '$.play') = ?2
-               AND COALESCE(json_extract(p.value, '$.form'), 'single') = ?3
-               AND json_extract(p.value, '$.role') = 'primary'
+            "SELECT cost, MAX(tickets) FROM archive_budgets
+             WHERE game = ?1 AND play = ?2 AND form = ?3
+               AND issue IN (SELECT issue FROM archive_summary WHERE game = ?1 ORDER BY issue DESC LIMIT 50)
              GROUP BY cost",
         )?;
         let rows = query.query_map(params![game.code(), play, form.code()], |row| {
@@ -315,6 +360,30 @@ impl Store {
     }
 }
 
+fn index_capture(db: &Connection, capture: &Capture, hash: &str) -> anyhow::Result<()> {
+    let game = capture.issue.game.code();
+    let issue = &capture.issue.issue;
+    db.execute(
+        "INSERT INTO archive_summary VALUES (?, ?, ?, ?, ?)",
+        params![game, issue, capture.issue.date, capture.frozen_at, hash],
+    )?;
+    let mut insert = db.prepare(
+        "INSERT INTO archive_budgets VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(game, issue, play, form, cost) DO UPDATE SET tickets=MAX(tickets, excluded.tickets)",
+    )?;
+    for plan in capture.plans.iter().filter(|p| p.role == Role::Primary) {
+        insert.execute(params![
+            game,
+            issue,
+            plan.play,
+            plan.form.code(),
+            plan.cost,
+            plan.tickets.len()
+        ])?;
+    }
+    Ok(())
+}
+
 fn read_draw(row: &rusqlite::Row<'_>) -> rusqlite::Result<RecordedDraw> {
     Ok(RecordedDraw {
         revision: row.get(0)?,
@@ -386,6 +455,9 @@ mod tests {
         assert!(!store.freeze(snapshot, issue.freeze_at)?);
         let frozen = store.archive(Game::Ssq, "2026138")?.unwrap();
         assert!(frozen.draw.is_none());
+        let pending = store.archive_rows(Game::Ssq, 1)?.pop().unwrap();
+        assert_eq!(pending.revision, None);
+        assert!(!pending.settled && !pending.excluded);
 
         let first = draw("2026138", "2026-12-01", 8);
         assert_eq!(
@@ -413,6 +485,28 @@ mod tests {
             .0
             .query_row("SELECT COUNT(*) FROM settlements", [], |row| row.get(0))?;
         assert_eq!(count, 2);
+        let row = store.archive_rows(Game::Ssq, 1)?.pop().unwrap();
+        assert_eq!(row.revision, Some(2));
+        assert_eq!(row.digest, frozen.archive.digest);
+        assert_eq!(
+            row.settled,
+            corrected.results.iter().all(|r| r.prize.is_some())
+        );
+        assert!(!row.excluded);
+
+        // Simulate opening a database written before summary tables existed.
+        store.0.execute_batch("DROP TABLE archive_summary; DROP TABLE archive_budgets; DROP TABLE settlement_summary;")?;
+        let restored = Store::create(store.0)?;
+        let reopened = Store::create(restored.0)?;
+        let backfilled = reopened.archive_rows(Game::Ssq, 1)?.pop().unwrap();
+        assert_eq!(
+            serde_json::to_value(row)?,
+            serde_json::to_value(backfilled)?
+        );
+        assert_eq!(
+            reopened.archived_costs(Game::Ssq, "standard", Form::Single)?,
+            [(1600, 8)]
+        );
         Ok(())
     }
 }

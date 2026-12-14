@@ -26,7 +26,7 @@ export function PlanEvidence({ game, plan, inputIssue, fallbackOrder }: {
       </table></div>
     </details>}
     <dl className="key-values">
-      <div><dt>策略版本</dt><dd>{plan.version}</dd></div>
+      <div><dt>策略版本</dt><dd><details className="version-note"><summary>查看版本号</summary>{plan.version}</details></dd></div>
       {inputIssue && <div><dt>开奖样本截止</dt><dd>第 {inputIssue} 期</dd></div>}
       {trace.sampleSize != null && <div><dt>排序使用样本</dt><dd>{trace.sampleSize} 期</dd></div>}
       {trace.candidateCount != null && <div><dt>候选总数</dt><dd>{trace.candidateCount.toLocaleString('zh-CN')}</dd></div>}

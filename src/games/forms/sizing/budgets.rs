@@ -23,7 +23,7 @@ pub struct BudgetOption {
 }
 
 pub struct Budget {
-    form: Form,
+    pub(crate) form: Form,
     pub option: BudgetOption,
     selection: Option<Selection>,
     adaptive: Vec<Selection>,

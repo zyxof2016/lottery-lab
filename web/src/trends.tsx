@@ -84,6 +84,7 @@ function TrendMatrix({ draws, game, zone, title, display, change }: {
   const [wide, setWide] = useState(false)
   const scroller = useRef<HTMLDivElement>(null)
   const table = useRef<HTMLTableElement>(null)
+  const pinned = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const numbers = useMemo(() => trendRange(game, zone), [game, zone])
   const rows = useMemo(() => buildRows(draws, numbers, zone), [draws, numbers, zone])
@@ -148,6 +149,15 @@ function TrendMatrix({ draws, game, zone, title, display, change }: {
   const tone = zone === 'extra' ? 'blue' : zone === 'special' ? 'gold' : game === 'ssq' ? 'red' : 'purple'
 
   const compact = numbers.length <= 10
+  const minWidth = numbers.length * (compact ? 24 : 31) + 88
+  const headings = <>
+    <colgroup><col className="trend-period-column" />{numbers.map(number => <col key={number} />)}</colgroup>
+    <thead><tr>
+      <th scope="col">期号</th>
+      {numbers.map(number => <th scope="col" key={number} data-number={number}
+        className={highlight === String(number) ? 'trend-focus' : undefined}>{pad(number, game)}</th>)}
+    </tr></thead>
+  </>
   return <div className={'trend-matrix' + (compact ? ' compact' : '')} data-tone={tone}>
     <div className="trend-matrix-tools">
       <label className="trend-number-picker"><span>高亮号码</span><select aria-label="高亮号码" value={highlight} onChange={event => change({ highlight: event.target.value })}>
@@ -161,28 +171,29 @@ function TrendMatrix({ draws, game, zone, title, display, change }: {
       <span><i aria-hidden="true" />开出</span><span>最新一期在上</span>
       {wide && <span><MoveHorizontal size={15} aria-hidden="true" />左右滑动查看全部号码</span>}
     </div>
-    <div className="trend-board" ref={scroller} tabIndex={0} role="region" aria-label={title} aria-describedby="trend-legend">
-      <div className="trend-board-content" style={{ minWidth: numbers.length * (compact ? 24 : 31) + 88 }}>
-        <table className="trend-table" ref={table} aria-label={title}>
-          <colgroup><col className="trend-period-column" />{numbers.map(number => <col key={number} />)}</colgroup>
-          <thead><tr>
-            <th scope="col">期号</th>
-            {numbers.map(number => <th scope="col" key={number} data-number={number}
-              className={highlight === String(number) ? 'trend-focus' : undefined}>{pad(number, game)}</th>)}
-          </tr></thead>
-          <tbody>{rows.map(({ draw, cells, values }, rowIndex) => <tr key={draw.issue} className={rowIndex === 0 ? 'trend-latest' : undefined}>
-            <th scope="row">
-              <strong>{draw.issue}</strong><time dateTime={draw.date}>{draw.date.slice(5)}</time>
-              <span className="sr-only">开奖号码 {values.map(number => pad(number, game)).join('、')}</span>
-            </th>
-            {cells.map(({ hit, gap, lowerBound }, index) => <td key={numbers[index]}
-              className={highlight === String(numbers[index]) ? 'trend-focus' : undefined}>
-              {hit ? <span className="trend-hit">{pad(numbers[index], game)}<span className="sr-only"> 开出</span></span> :
-                showGaps && <span className="trend-gap">{lowerBound ? '≥' : ''}{gap}</span>}
-            </td>)}
-          </tr>)}</tbody>
-        </table>
-        {canConnect && showLine && <canvas ref={canvas} className="trend-line" aria-hidden="true" />}
+    <div className="trend-scroll-area">
+      <div className="trend-pinned" aria-hidden="true" ref={pinned}>
+        <table className="trend-table" style={{ minWidth }}>{headings}</table>
+      </div>
+      <div className="trend-board" ref={scroller} tabIndex={0} role="region" aria-label={title} aria-describedby="trend-legend"
+        onScroll={event => { if (pinned.current) pinned.current.scrollLeft = event.currentTarget.scrollLeft }}>
+        <div className="trend-board-content" style={{ minWidth }}>
+          <table className="trend-table" ref={table} aria-label={title}>
+            {headings}
+            <tbody>{rows.map(({ draw, cells, values }, rowIndex) => <tr key={draw.issue} className={rowIndex === 0 ? 'trend-latest' : undefined}>
+              <th scope="row">
+                <strong>{draw.issue}</strong><time dateTime={draw.date}>{draw.date.slice(5)}</time>
+                <span className="sr-only">开奖号码 {values.map(number => pad(number, game)).join('、')}</span>
+              </th>
+              {cells.map(({ hit, gap, lowerBound }, index) => <td key={numbers[index]}
+                className={highlight === String(numbers[index]) ? 'trend-focus' : undefined}>
+                {hit ? <span className="trend-hit">{pad(numbers[index], game)}<span className="sr-only"> 开出</span></span> :
+                  showGaps && <span className="trend-gap">{lowerBound ? '≥' : ''}{gap}</span>}
+              </td>)}
+            </tr>)}</tbody>
+          </table>
+          {canConnect && showLine && <canvas ref={canvas} className="trend-line" aria-hidden="true" />}
+        </div>
       </div>
     </div>
     {showGaps && <p className="trend-omission-note">遗漏按历史期次累加，开出时归零。此前在样本中未开出，显示至少遗漏多少期。</p>}

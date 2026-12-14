@@ -1,17 +1,31 @@
-import { useEffect, useState } from 'react'
+import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import {
   Archive, Calculator, CalendarDays, ChevronRight, FlaskConical, LayoutDashboard, LineChart,
   ListChecks, Menu, RefreshCw, Sparkles, WalletCards, Wifi, X,
 } from 'lucide-react'
 import { api, GameMark, games, timeLabel } from './shared'
 import { Dashboard, DrawsPage, PlanPage } from './pages'
-import { CalculatorPage } from './calculator'
-import { TrendsPage } from './trends'
-import { PlanPurchaseDialog, type PlanPurchase } from './ledger-entry'
+import type { PlanPurchase } from './ledger-entry'
 import { useLedger } from './ledger-store'
-import { LedgerPage } from './ledger'
-import { ArchivesPage, ReviewPage } from './review'
 import type { Game, Overview, Page } from './types'
+
+const CalculatorPage = lazy(() => import('./calculator').then(m => ({ default: m.CalculatorPage })))
+const TrendsPage = lazy(() => import('./trends').then(m => ({ default: m.TrendsPage })))
+const LedgerPage = lazy(() => import('./ledger').then(m => ({ default: m.LedgerPage })))
+const PlanPurchaseDialog = lazy(() => import('./ledger-entry').then(m => ({ default: m.PlanPurchaseDialog })))
+const ArchivesPage = lazy(() => import('./review').then(m => ({ default: m.ArchivesPage })))
+const ReviewPage = lazy(() => import('./review').then(m => ({ default: m.ReviewPage })))
+
+class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  render() {
+    if (this.state.failed) return <div role="alert" className="inline-alert">页面加载失败。
+      <button type="button" className="text-button" onClick={() => location.reload()}>重新加载</button>
+    </div>
+    return <Suspense fallback={<div className="hint" role="status">正在加载…</div>}>{this.props.children}</Suspense>
+  }
+}
 
 const navigation = [
   { id: 'home', label: '工作台', icon: LayoutDashboard },
@@ -24,6 +38,16 @@ const navigation = [
   { id: 'review', label: '策略复盘', icon: ListChecks },
 ] as const
 
+const mobilePages = ['home', 'plan', 'draws', 'ledger']
+const planKey = (game: Game) => 'lottery-lab.plan.' + game
+
+function pageLink(page: Page, game: Game, target?: string) {
+  if (page === 'plan' && target === undefined) {
+    try { target = sessionStorage.getItem(planKey(game)) || '' } catch { /* URL navigation still works. */ }
+  }
+  return '#/' + page + '/' + game + (target ? (target.startsWith('?') ? '' : '/') + target : '')
+}
+
 function readRoute() {
   const [path, search = ''] = location.hash.replace(/^#\/?/, '').split('?')
   const [page, game, issue] = path.split('/')
@@ -31,8 +55,7 @@ function readRoute() {
     page: navigation.some(item => item.id === page) ? page as Page : 'home' as Page,
     game: Object.hasOwn(games, game) ? game as Game : 'ssq' as Game,
     issue: /^\d{5,7}$/.test(issue || '') ? issue : undefined,
-    archiveSearch: page === 'archives' && search ? '?' + search : '',
-    reviewSearch: page === 'review' ? search : '',
+    search,
   }
 }
 
@@ -46,7 +69,13 @@ export function App() {
   const [refreshKey, setRefreshKey] = useState(0)
   const [purchase, setPurchase] = useState<PlanPurchase>()
   const ledger = useLedger()
-  const { game, page, issue, archiveSearch, reviewSearch } = route
+  const { game, page, issue, search } = route
+
+  useEffect(() => {
+    if (page === 'plan') {
+      try { sessionStorage.setItem(planKey(game), search ? '?' + search : '') } catch { /* Storage is optional. */ }
+    }
+  }, [page, game, search])
 
   useEffect(() => {
     const onHash = () => {
@@ -62,18 +91,38 @@ export function App() {
   }, [])
 
   useEffect(() => {
-    let active = true
-    const load = () => api<Overview>('/api/overview').then(result => {
-      if (active) {
-        setOverview(result)
-        setInitialError(null)
+    let request: AbortController | undefined
+    let timer: number | undefined
+    async function load() {
+      if (document.hidden || request) return
+      const controller = new AbortController()
+      request = controller
+      try {
+        const result = await api<Overview>('/api/overview', { signal: controller.signal })
+        if (!controller.signal.aborted) {
+          setOverview(result)
+          setInitialError(null)
+        }
+      } catch (error) {
+        if (!controller.signal.aborted && error instanceof Error) setInitialError(error.message)
+      } finally {
+        if (request === controller) request = undefined
       }
-    }).catch(error => {
-      if (active) setInitialError(error.message)
-    })
-    load()
-    const timer = window.setInterval(load, 15_000)
-    return () => { active = false; clearInterval(timer) }
+    }
+    function stop() {
+      clearInterval(timer)
+      request?.abort()
+      request = undefined
+    }
+    function resume() {
+      stop()
+      if (document.hidden) return
+      void load()
+      timer = window.setInterval(load, 15_000)
+    }
+    resume()
+    document.addEventListener('visibilitychange', resume)
+    return () => { stop(); document.removeEventListener('visibilitychange', resume) }
   }, [])
 
   useEffect(() => {
@@ -89,7 +138,7 @@ export function App() {
   const title = navigation.find(item => item.id === page)!.label
 
   function navigate(next: Page, nextGame: Game = game, target?: string) {
-    location.hash = '/' + next + '/' + nextGame + (target ? '/' + target : '')
+    location.hash = pageLink(next, nextGame, target)
     setMobileOpen(false)
   }
 
@@ -121,7 +170,7 @@ export function App() {
       <button type="button" className="icon-button sidebar-close" aria-label="关闭导航" onClick={() => setMobileOpen(false)}><X size={21} /></button>
       <nav className="main-nav" aria-label="主导航">
         <span className="nav-label">工作空间</span>
-        {navigation.map(({ id, label, icon: Icon }) => <a href={'#/' + id + '/' + game} key={id} className={page === id ? 'active' : ''} aria-current={page === id ? 'page' : undefined}>
+        {navigation.map(({ id, label, icon: Icon }) => <a href={id === page ? location.hash : pageLink(id, game)} onClick={() => setMobileOpen(false)} key={id} className={page === id ? 'active' : ''} aria-current={page === id ? 'page' : undefined}>
           <Icon size={18} strokeWidth={1.95} /><span>{label}</span>{page === id && <span className="nav-active-mark" />}
         </a>)}
       </nav>
@@ -152,22 +201,31 @@ export function App() {
       </header>
       <main className="main-content" id="main">
         {initialError && !overview && <div className="inline-alert" role="alert">{initialError}</div>}
-        {page === 'home' && <Dashboard game={game} selected={selected} overview={overview} now={now} version={version} navigate={navigate} />}
-        {page === 'plan' && <PlanPage key={game} game={game} overview={selected} version={version} navigate={navigate} notice={setToast} onPurchase={setPurchase} />}
-        {page === 'draws' && <DrawsPage key={game} game={game} overview={selected} version={version} navigate={navigate} />}
-        {page === 'calculator' && <CalculatorPage key={game + '/' + (issue || '')} game={game} issue={issue} overview={selected} version={version} navigate={navigate} />}
-        {page === 'ledger' && <LedgerPage ledger={ledger} game={game} overview={overview?.games} refreshKey={refreshKey} notice={setToast} />}
-        {page === 'trends' && <TrendsPage key={game} game={game} version={version} navigate={navigate} />}
-        {page === 'archives' && <ArchivesPage key={game + archiveSearch} game={game} issue={issue} search={archiveSearch} overview={selected} version={version} navigate={navigate} notice={setToast} onPurchase={setPurchase} />}
-        {page === 'review' && <ReviewPage key={game + reviewSearch} game={game} overview={selected} version={version} navigate={navigate} search={reviewSearch} />}
+        <PageBoundary key={page}>
+          {page === 'home' && <Dashboard game={game} selected={selected} overview={overview} now={now} version={version} navigate={navigate} />}
+          {page === 'plan' && <PlanPage key={game} search={search} game={game} overview={selected} version={version} navigate={navigate} notice={setToast} onPurchase={setPurchase} />}
+          {page === 'draws' && <DrawsPage key={game} game={game} overview={selected} version={version} navigate={navigate} />}
+          {page === 'calculator' && <CalculatorPage key={game + '/' + (issue || '')} game={game} issue={issue} overview={selected} version={version} navigate={navigate} />}
+          {page === 'ledger' && <LedgerPage ledger={ledger} game={game} overview={overview?.games} refreshKey={refreshKey} notice={setToast} />}
+          {page === 'trends' && <TrendsPage key={game} game={game} version={version} navigate={navigate} />}
+          {page === 'archives' && <ArchivesPage key={game} game={game} issue={issue} search={search} overview={selected} version={version} navigate={navigate} notice={setToast} onPurchase={setPurchase} />}
+          {page === 'review' && <ReviewPage key={game} game={game} overview={selected} version={version} navigate={navigate} search={search} />}
+        </PageBoundary>
         <footer className="footnote">彩票实验室 <span /> 方案为模拟记录，走势图用于回顾历史开奖。</footer>
       </main>
     </div>
-    {purchase && <PlanPurchaseDialog selection={purchase} ledger={ledger} close={() => setPurchase(undefined)} onSaved={row => {
+    <nav className="mobile-nav" aria-label="快捷导航">
+      {navigation.filter(item => mobilePages.includes(item.id)).map(({ id, label, icon: Icon }) =>
+        <a key={id} href={id === page ? location.hash : pageLink(id, game)} aria-current={id === page ? 'page' : undefined}>
+          <Icon size={20} />{label}
+        </a>)}
+      <button type="button" aria-expanded={mobileOpen} className={!mobilePages.includes(page) ? 'current' : ''} onClick={() => setMobileOpen(true)}><Menu size={20} />更多</button>
+    </nav>
+    {purchase && <PageBoundary><PlanPurchaseDialog selection={purchase} ledger={ledger} close={() => setPurchase(undefined)} onSaved={row => {
       setPurchase(undefined)
       navigate('ledger', row.game)
       setToast('推荐票已记到账本。')
-    }} />}
+    }} /></PageBoundary>}
     {!!toast && <div className="toast" role="status">{toast}<button type="button" className="icon-button" aria-label="关闭提示" onClick={() => setToast('')}><X size={15} /></button></div>}
   </div>
 }

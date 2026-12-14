@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   BarChart3, Calculator, ChevronDown, Clipboard, ExternalLink,
   Info, LockKeyhole, Radar, Search, Sparkles, WalletCards,
@@ -7,15 +7,30 @@ import type { PlanPurchase } from './ledger-entry'
 import { PlanSizing } from './plan-sizing'
 import { ExpandedSelection, PlanEvidence, TicketCheck } from './plan-evidence'
 import {
-  Balls, BudgetSelect, dateLabel, Empty, formatDate, frequencies, fullTime, formOptions, FormSelect, GameMark, games, GameTabs,
+  Balls, BudgetSelect, dateLabel, Empty, filterSearch, formatDate, frequencies, fullTime, formOptions, FormSelect, GameMark, games, GameTabs,
   money, pad, PanelHeading, PlaySelect, roleLabels, roles, Status, StructureSummary, timeLabel, uniqueCount, useRemote,
 } from './shared'
-import type { BudgetOption, Draw, Form, Game, GameOverview, Overview, Page, Plan, PlanResult, Preview, Role } from './types'
+import type { BudgetOption, Draw, Game, GameOverview, Overview, Page, Plan, PlanResult, Preview } from './types'
 
 export type Navigate = (page: Page, game?: Game, issue?: string) => void
 type Common = { game: Game; version: string; navigate: Navigate }
 
 type DashboardProps = Common & { selected?: GameOverview; overview?: Overview; now: string }
+
+function DrawCountdown({ now, drawAt }: { now: string; drawAt: string }) {
+  const [seconds, setSeconds] = useState(() => Math.ceil((Date.parse(drawAt) - Date.parse(now)) / 1000))
+  useEffect(() => {
+    const deadline = Date.now() + Date.parse(drawAt) - Date.parse(now)
+    function tick() { setSeconds(Math.ceil((deadline - Date.now()) / 1000)) }
+    tick()
+    const timer = window.setInterval(tick, 1000)
+    return () => clearInterval(timer)
+  }, [now, drawAt])
+  const time = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+  return <span className="draw-countdown" role="timer">{seconds > 0
+    ? '距预计开奖 ' + time.map(n => String(n).padStart(2, '0')).join(':')
+    : '等待官方开奖'}</span>
+}
 
 export function Dashboard({ game, selected, overview, now, version, navigate }: DashboardProps) {
   const preview = useRemote<Preview | null>(selected?.latest ? '/api/preview?game=' + game : null, version)
@@ -41,8 +56,8 @@ export function Dashboard({ game, selected, overview, now, version, navigate }: 
       <div className="hero-next">
         <div className="hero-next-top"><span><Radar size={17} /> 下一期开奖</span><GameMark game={game} /></div>
         <strong>{next ? '第 ' + next.issue + ' 期' : games[game].label}</strong>
-        <p>{next ? games[game].label + ' · ' + dateLabel(next.date) + ' ' + timeLabel(next.drawAt) : '官方数据同步后显示期次'}</p>
-        <div className="hero-next-footer"><Status type={selected?.phase || 'no-data'} />{next && <span>预计时间 · 北京时间</span>}</div>
+        <p>{next ? games[game].label + ' · ' + dateLabel(next.date) + ' ' + timeLabel(next.drawAt) + ' 北京时间' : '官方数据同步后显示期次'}</p>
+        <div className="hero-next-footer"><Status type={selected?.phase || 'no-data'} />{next && <DrawCountdown now={now} drawAt={next.drawAt} />}</div>
       </div>
     </section>
 
@@ -114,29 +129,35 @@ export function TicketRows({ game, plan, result, limit, winning }: { game: Game;
   </div>
 }
 
-export function PlanPage({ game, overview, version, navigate, notice, onPurchase }: Common & {
+export function PlanPage({ game, overview, version, search, navigate, notice, onPurchase }: Common & {
+  search: string
   overview?: GameOverview; notice: (text: string) => void; onPurchase: (selection: PlanPurchase) => void
 }) {
-  const [play, setPlay] = useState(games[game].defaultPlay)
-  const [count, setCount] = useState(8)
-  const [role, setRole] = useState<Role>('primary')
-  const [preferredForm, setForm] = useState<Form>('single')
-  const [customMode, setCustomMode] = useState(false)
-  const [selectedSizes, setSelectedSizes] = useState<string>()
-  const [preferredCost, setCost] = useState<number>()
+  const params = new URLSearchParams(search)
+  const play = overview?.plays.find(item => item.id === params.get('play'))?.id ?? games[game].defaultPlay
+  const count = [4, 8, 12].find(n => n === Number(params.get('count'))) ?? 8
+  const role = roles.find(item => item === params.get('role')) ?? 'primary'
+  const preferredForm = params.get('form') || 'single'
+  const customMode = params.get('custom') === '1'
+  const selectedSizes = params.get('sizes') || undefined
+  const preferredCost = Number(params.get('cost')) || undefined
+  function update(changes: Record<string, string | number | undefined>) {
+    navigate('plan', game, filterSearch(search, changes))
+  }
   const forms = formOptions(overview, play)
-  const form = forms.some(item => item.id === preferredForm) ? preferredForm : 'single'
+  const form = forms.find(item => item.id === preferredForm)?.id || 'single'
   const custom = form !== 'single' && customMode
   const budgets = useRemote<BudgetOption[]>(form !== 'single' && !custom ? '/api/archives/budgets?' + new URLSearchParams({ game, play, form }) : null)
-  const budget = budgets.data?.find(option => preferredCost == null ? option.isDefault : option.cost === preferredCost)
+  const budget = budgets.data?.find(option => option.cost === preferredCost) ?? budgets.data?.find(option => option.isDefault)
   const query = new URLSearchParams({ game, play, form, count: String(form === 'single' ? count : 8), role })
   if (custom && selectedSizes) query.set('sizes', selectedSizes)
   if (budget && !budget.isDefault) query.set('cost', String(budget.cost))
-  const loadingForms = !overview && preferredForm !== 'single'
+  const loadingForms = !overview && (preferredForm !== 'single' || params.has('play'))
   const missingBudget = !custom && form !== 'single' && preferredCost != null && !budget
   const resource = useRemote<Preview | null>(loadingForms || (custom && !selectedSizes) || missingBudget ? null : '/api/preview?' + query, version)
   const preview = resource.data
   const plan = preview?.plan
+  const ticketList = plan && preview && <PlanTicketList key={[preview.issue.issue, plan.version, plan.role, plan.cost, selectedSizes].join('/')} game={game} plan={plan} />
   const playLabel = overview && overview.plays.length > 1
     ? overview.plays.find(option => option.id === plan?.play)?.label
     : undefined
@@ -163,21 +184,22 @@ export function PlanPage({ game, overview, version, navigate, notice, onPurchase
     <PageIntro title="推荐方案" description="选择票型和策略，查看号码池和模拟成本。" game={game} navigate={navigate} page="plan" />
     <div className="panel control-strip plan-controls">
       <PlaySelect game={game} options={overview?.plays} value={play} onChange={value => {
-        setPlay(value)
-        setCost(undefined)
-        if (game !== 'dlt') setSelectedSizes(undefined)
+        const compatible = formOptions(overview, value).some(option => option.id === form)
+        update({ play: value, cost: undefined, form: compatible ? form : undefined,
+          custom: compatible && custom ? 1 : undefined, sizes: game === 'dlt' ? selectedSizes : undefined })
       }} />
-      <FormSelect forms={forms} value={form} onChange={value => { setForm(value); setCost(undefined); setSelectedSizes(undefined) }} />
-      {form === "single" && <div><span>注数</span><div className="segmented" aria-label="选择注数">{[4, 8, 12].map(n => <button type="button" key={n} onClick={() => setCount(n)} className={n === count ? 'active' : ''} aria-pressed={n === count}>{n} 注</button>)}</div></div>}
+      <FormSelect forms={forms} value={form} onChange={value => update({ form: value, cost: undefined, custom: undefined, sizes: undefined })} />
+      {form === "single" && <div><span>注数</span><div className="segmented" aria-label="选择注数">{[4, 8, 12].map(n => <button type="button" key={n} onClick={() => update({ count: n })} className={n === count ? 'active' : ''} aria-pressed={n === count}>{n} 注</button>)}</div></div>}
       {form !== 'single' && <div><span>号码个数</span><div className="segmented" aria-label="号码个数">
-        <button type="button" className={custom ? '' : 'active'} aria-pressed={!custom} onClick={() => { setCustomMode(false); setSelectedSizes(undefined) }}>{form.startsWith('dantuo') ? '自动' : '默认'}</button>
-        <button type="button" className={custom ? 'active' : ''} aria-pressed={custom} onClick={() => setCustomMode(true)}>自定义</button>
+        <button type="button" className={custom ? '' : 'active'} aria-pressed={!custom} onClick={() => update({ custom: undefined, sizes: undefined })}>{form.startsWith('dantuo') ? '自动' : '默认'}</button>
+        <button type="button" className={custom ? 'active' : ''} aria-pressed={custom} onClick={() => update({ custom: 1 })}>自定义</button>
       </div></div>}
-      {budget && budgets.data && <BudgetSelect budgets={budgets.data} budget={budget} onChange={setCost} />}
-      <label><span>策略</span><select value={role} aria-label="策略" onChange={event => setRole(event.target.value as Role)}>{roles.map(item => <option value={item} key={item}>{roleLabels[item]}</option>)}</select></label>
+      {budget && budgets.data && <BudgetSelect budgets={budgets.data} budget={budget} onChange={cost => update({ cost })} />}
+      <label><span>策略</span><select value={role} aria-label="策略" onChange={event => update({ role: event.target.value })}>{roles.map(item => <option value={item} key={item}>{roleLabels[item]}</option>)}</select></label>
     </div>
+    {budget && preferredCost != null && budget.cost !== preferredCost && <p className="hint">该成本档已不可用，已显示默认档。</p>}
     {custom && <PlanSizing key={(game === 'dlt' ? game : play) + '/' + form} game={game} play={play} form={form} generating={resource.loading}
-      clear={() => setSelectedSizes(undefined)} apply={setSelectedSizes} />}
+      sizes={selectedSizes} clear={() => { if (selectedSizes) update({ sizes: undefined }) }} apply={sizes => update({ sizes })} />}
     {plan && preview ? <div className="detail-grid">
       <section className="panel full-plan">
         <PanelHeading title={plan.name} meta={['第 ' + preview.issue.issue + ' 期', dateLabel(preview.issue.date) + ' ' + timeLabel(preview.issue.drawAt), playLabel, plan.presetLabel, custom && '自定义个数'].filter(Boolean).join(' · ')} action={<Status type={preview.frozen ? 'frozen' : 'preview'} />} />
@@ -189,15 +211,16 @@ export function PlanPage({ game, overview, version, navigate, notice, onPurchase
         {plan.structure && <StructureSummary structure={plan.structure} game={game} action={
           <button type="button" className="secondary" onClick={() => copy('structure')}><Clipboard size={16} />复制原号码组</button>
         } />}
-        <PlanTicketList key={[preview.issue.issue, plan.version, plan.role, plan.cost].join('/')} game={game} plan={plan} />
+        {!plan.structure && ticketList}
         <div className="panel-tail ledger-row-actions">
           <button type="button" className="ledger-primary" onClick={() => onPurchase({ plan, issue: preview.issue, playLabel })}><WalletCards size={16} />记为已购</button>
           <button type="button" className="secondary" onClick={() => copy('full')}><Clipboard size={16} />复制票组</button>
           {preview.frozen && <button type="button" className="text-button" onClick={() => navigate('archives', game,
             preview.issue.issue + '?' + new URLSearchParams({ play: plan.play, form: plan.form, cost: String(plan.cost), role: plan.role }))}>查看冻结档案</button>}
-          {game === 'kl8' && !custom && (plan.form !== 'single' || plan.tickets.length === 8) && <button type="button" className="text-button" onClick={() => navigate('review', game,
+          {!custom && (plan.form !== 'single' || plan.tickets.length === 8) && <button type="button" className="text-button" onClick={() => navigate('review', game,
             '?' + new URLSearchParams({ play: plan.play, form: plan.form, cost: String(plan.cost), historical: 'true' }))}>同规格回放</button>}
         </div>
+        {plan.structure && ticketList}
       </section>
       <div className="detail-aside">
         <PlanEvidence game={game} plan={plan} inputIssue={preview.inputIssue} />
