@@ -9,6 +9,11 @@ import type { Game, GameOverview } from './types'
 const currency = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' })
 const money = (cents: number | null) => cents === null ? '待公布' : currency.format(cents / 100)
 
+function prizeAmount(knownPrize: number, pending: boolean) {
+  if (!pending) return money(knownPrize)
+  return knownPrize ? money(knownPrize) + ' + 待公布' : '待公布'
+}
+
 function useSettlement(records: PurchaseRecord[], overview: GameOverview[] | undefined, refreshKey: number) {
   const [results, setResults] = useState<Record<string, Settlement | null>>({})
   const [problem, setProblem] = useState(false)
@@ -59,9 +64,12 @@ export function LedgerPage({ ledger, game, overview, refreshKey, notice }: {
     summary.paid += row.paid
     summary.received += row.received ?? 0
     const settlement = results[row.id] ?? row.settlement
-    if (row.received === null && settlement?.knownPrize) summary.unclaimed += settlement.knownPrize
+    const prize = settlement?.prize ?? settlement?.knownPrize ?? 0
+    summary.prize += prize
+    summary.prizePending ||= settlement?.prize === null
+    if (row.received === null) summary.unclaimed += settlement?.knownPrize ?? 0
     return summary
-  }, { paid: 0, received: 0, unclaimed: 0 })
+  }, { paid: 0, received: 0, unclaimed: 0, prize: 0, prizePending: false })
 
   async function restore(file: File | undefined) {
     if (!file) return
@@ -105,6 +113,10 @@ export function LedgerPage({ ledger, game, overview, refreshKey, notice }: {
       </div>
     </div>
     <dl className="ledger-totals" aria-label="当前筛选汇总">
+      <div className="panel ledger-total-prize">
+        <dt>总中奖金额（税前）</dt>
+        <dd>{prizeAmount(totals.prize, totals.prizePending)}</dd>
+      </div>
       {([
         ['实付合计', totals.paid], ['实际到账', totals.received],
         ['现金净额', totals.received - totals.paid], ['待兑已知税前奖额', totals.unclaimed],
@@ -147,6 +159,7 @@ function PurchaseRow({ row, result, historical, checked, checkFailed, labels, ed
   const form = play?.forms.find(item => item.id === row.form)?.label
   const formLabel = form || (row.form === 'single' ? '单式' : '组合票')
   const source = row.numbers.kind === 'recommendation' ? '推荐 · ' + row.numbers.name : '自选'
+  const prize = result ? prizeAmount(result.prize ?? result.knownPrize, result.prize === null) : undefined
   let status = '待开奖'
   if (row.received !== null) status = '已登记到账'
   else if (result) status = result.prize === null ? '奖额待公布' : result.wins > 0 ? '待兑奖' : '未中奖'
@@ -156,14 +169,18 @@ function PurchaseRow({ row, result, historical, checked, checkFailed, labels, ed
     <summary>
       <div><strong>{games[row.game].label} · 第 {row.issue} 期</strong><small>{source}
         {!!result?.wins && <b className="ledger-win-count"> · 中奖 {result.wins.toLocaleString('zh-CN')} 注</b>}</small></div>
-      <div><span className={result?.wins || row.received !== null ? 'ledger-status win' : 'ledger-status'}>{status}</span><strong>{money(row.paid)}</strong></div>
+      <div className="ledger-row-amounts">
+        <span className={result?.wins || row.received !== null ? 'ledger-status win' : 'ledger-status'}>{status}</span>
+        {prize && <small>税前奖金 <strong className={result?.knownPrize ? 'ledger-win-count' : undefined}>{prize}</strong></small>}
+        <small>实付 <strong>{money(row.paid)}</strong></small>
+      </div>
       <ChevronDown size={16} className="ticket-chevron" aria-hidden="true" />
     </summary>
     <div className="ledger-row-detail">
       <dl className="ledger-detail-stats">
         <div><dt>票型</dt><dd>{[labels && labels.length > 1 ? play?.label : undefined, formLabel].filter(Boolean).join(' · ')}</dd></div>
         <div><dt>组合和倍数</dt><dd>{row.count} 组 × {row.multiplier} 倍</dd></div>
-        <div><dt>官方税前奖金</dt><dd>{result ? result.prize === null && result.knownPrize ? money(result.knownPrize) + ' + 待公布' : money(result.prize) : '—'}</dd></div>
+        <div><dt>官方税前奖金</dt><dd>{prize ?? '—'}</dd></div>
         <div><dt>实际到账</dt><dd>{row.received === null ? '未登记' : money(row.received)}</dd></div>
       </dl>
       {expanded && <LedgerNumbers key={result?.revision ?? 0} row={row} result={result} formLabel={formLabel} formatMoney={money} />}

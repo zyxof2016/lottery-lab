@@ -666,15 +666,18 @@ th { color: var(--muted); background: #f8f8fc; font-size: 12px; }
 .ledger-intro button { flex-shrink: 0; }
 .ledger-filters { align-items: end; }
 .control-strip > .ledger-tools { display: flex; gap: 10px; margin-left: auto; align-items: center; }
-.ledger-totals { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0 0 16px; }
+.ledger-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin: 0 0 16px; }
 .ledger-totals .panel { padding: 12px 15px; }
 .ledger-totals dt, .ledger-context, .ledger-list small { color: var(--muted); font-size: 13px; line-height: 1.5; }
 .ledger-totals dd { margin: 4px 0 0; font-size: clamp(16px, 2vw, 23px); font-weight: 730; overflow-wrap: anywhere; }
+.ledger-total-prize dd { color: var(--number-hit); }
 .ledger-check-alert { margin: 0 19px 10px; }
 .ledger-row { margin: 0 19px; border-top: 1px solid var(--line); }
-.ledger-row summary { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 9px 0; min-height: 59px; }
+.ledger-row summary { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(52%) auto; gap: 10px; align-items: center; padding: 9px 0; min-height: 59px; }
 .ledger-row summary > div { display: grid; gap: 3px; min-width: 0; }
-.ledger-row summary > div:nth-child(2) { justify-items: end; }
+.ledger-row-amounts { justify-items: end; text-align: end; }
+.ledger-row-amounts strong { color: var(--ink); }
+.ledger-row-amounts strong.ledger-win-count { color: var(--number-hit); }
 .ledger-row summary strong { font-size: 14px; overflow-wrap: anywhere; }
 .ledger-row summary small { overflow-wrap: anywhere; }
 .ledger-row[open] summary { color: var(--accent-dark); }
@@ -728,6 +731,7 @@ th { color: var(--muted); background: #f8f8fc; font-size: 12px; }
 @media (max-width: 620px) {
   .ledger-intro { align-items: flex-start; flex-direction: column; }
   .ledger-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ledger-total-prize { grid-column: 1 / -1; }
   .control-strip > .ledger-tools { margin-left: 0; }
   .ledger-row, .ledger-check-alert { margin-left: 13px; margin-right: 13px; }
   .ledger-dialog-body { padding-left: 13px; padding-right: 13px; }
