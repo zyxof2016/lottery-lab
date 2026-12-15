@@ -84,6 +84,7 @@ impl Request<'_> {
             ticket_reasons,
             trace,
             retention: None,
+            base_count: None,
         }
     }
 }
@@ -154,6 +155,16 @@ pub fn settle_with_lower(game: Game, plan: &Plan, draw: &Draw, lower: Option<&Pl
     };
 
     let diagnoses = diagnose(plan, draw);
+    let lower_result = lower.map(|low| {
+        let mut wins = 0;
+        let mut prize = Some(0);
+        for ticket in &low.tickets {
+            let outcome = settle_ticket(game, &low.play, ticket, draw);
+            wins += usize::from(outcome.grade.is_some());
+            prize = prize.zip(outcome.prize).map(|(a, b)| a + b);
+        }
+        (wins, prize)
+    });
 
     PlanResult {
         play: plan.play.clone(),
@@ -173,18 +184,15 @@ pub fn settle_with_lower(game: Game, plan: &Plan, draw: &Draw, lower: Option<&Pl
         best_extra: best.map_or(0, |outcome| outcome.extra),
         outcomes,
         diagnoses,
-        lower_wins: lower.map(|low| {
-            low.tickets
-                .iter()
-                .filter(|t| settle_ticket(game, &low.play, t, draw).grade.is_some())
-                .count()
-        }),
+        lower_wins: lower_result.map(|(wins, _)| wins),
+        lower_prize: lower_result.and_then(|(_, prize)| prize),
         retention: plan
             .retention
             .as_ref()
             .map(|pair| crate::domain::Retention {
                 lower_count: pair.lower_count,
                 kept: pair.kept,
+                independent_kept: pair.independent_kept,
                 alternative: pair
                     .alternative
                     .as_ref()
@@ -194,7 +202,29 @@ pub fn settle_with_lower(game: Game, plan: &Plan, draw: &Draw, lower: Option<&Pl
 }
 
 pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {
-    let mut rows = if let Some(structure) = &plan.structure {
+    let mut rows = if let Some(base) = plan.base_count {
+        let wins = |tickets: &[Ticket]| {
+            tickets
+                .iter()
+                .filter(|t| {
+                    settle_ticket(draw.game, &plan.play, t, draw)
+                        .grade
+                        .is_some()
+                })
+                .count()
+        };
+        let (original, singles) = plan.tickets.split_at(base);
+        vec![Diagnosis::new(
+            None,
+            "分票结算",
+            format!(
+                "原号码组展开 {base} 注，见奖 {} 注。另列单式 {} 注，见奖 {} 注。胆码仅适用于原号码组。",
+                wins(original),
+                singles.len(),
+                wins(singles)
+            ),
+        )]
+    } else if let Some(structure) = &plan.structure {
         forms::diagnose(plan, draw, structure)
     } else {
         match draw.game {
@@ -406,6 +436,18 @@ mod tests {
                     };
                     let plan = generate(&request)?;
                     assert_eq!(plan.tickets.len(), ARCHIVE_TICKETS);
+                    if role == Role::Primary {
+                        let small = generate(&Request {
+                            count: 4,
+                            ..request
+                        })?;
+                        let large = generate(&Request {
+                            count: 12,
+                            ..request
+                        })?;
+                        assert!(plan.tickets.starts_with(&small.tickets), "{game} {play}");
+                        assert!(large.tickets.starts_with(&plan.tickets), "{game} {play}");
+                    }
                     assert_eq!(
                         plan.cost,
                         ARCHIVE_TICKETS as u64 * if play == "add" { 300 } else { 200 }

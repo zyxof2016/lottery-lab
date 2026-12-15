@@ -4,7 +4,7 @@ import type { Numbers } from './calculator-entry'
 import type { DrawNumbers, Form, Game, Ticket, TicketStructure } from './types'
 
 type Manual = { kind: 'manual'; groups: Numbers[]; labels: string[] }
-type Recommendation = { kind: 'recommendation'; tickets: Ticket[]; name: string; version: string; structure?: TicketStructure }
+type Recommendation = { kind: 'recommendation'; tickets: Ticket[]; name: string; version: string; structure?: TicketStructure; baseCount?: number }
 
 export type Purchase = {
   game: Game; issue: string; play: string; form: Form; multiplier: number; numbers: Manual | Recommendation
@@ -80,6 +80,8 @@ function validRecord(value: unknown): value is PurchaseRecord {
   if (numbers.kind !== 'recommendation' || !tickets(numbers.tickets, allowLargePreset) ||
     typeof numbers.name !== 'string' || typeof numbers.version !== 'string') return false
   const structure = numbers.structure
+  if (numbers.baseCount !== undefined && (typeof numbers.baseCount !== 'number' || !integer(numbers.baseCount, 1)
+    || numbers.baseCount >= numbers.tickets.length || !structure)) return false
   return structure === undefined || (object(structure) && typeof structure.label === 'string' &&
     Array.isArray(structure.zones) && structure.zones.length > 0 && structure.zones.length <= 7 &&
     structure.zones.every(zone => object(zone) && digits(zone.fixed) && digits(zone.pool) && typeof zone.label === 'string' && integer(zone.take)))

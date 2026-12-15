@@ -77,7 +77,7 @@ export function LedgerNumbers({ row, result, formLabel, formatMoney }: {
       </div>
       {!structure && <NumberHitLegend special={draw.special != null} />}
     </>}
-    {structure ? <StructureSummary structure={structure} game={row.game} winning={draw} /> :
+    {structure ? <StructureSummary structure={structure} bundle={row.numbers.kind === 'recommendation' ? row.numbers : undefined} game={row.game} winning={draw} /> :
       <ol className="ledger-number-list ledger-bought-lines" aria-label="票面号码">
         {tickets.map((ticket, index) => {
           const win = !separateAwards && awards.get(index + 1)

@@ -1017,3 +1017,17 @@ th { color: var(--muted); background: #f8f8fc; font-size: 12px; }
 @media (max-width: 480px) {
   .tier-table td, .tier-table th { padding: 6px; font-size: 12px; }
 }
+.tier-note { margin-top: 4px; }
+.tier-note summary, .supplement-lines summary { display: flex; gap: 5px; align-items: center; color: var(--accent-dark); font-weight: 650; }
+.tier-note[open] svg { transform: rotate(180deg); }
+.supplement-lines { font-size: 13px; margin-top: 9px; color: var(--muted); }
+.supplement-lines summary::before { content: "▸"; }
+.supplement-lines[open] summary::before { content: "▾"; }
+.supplement-lines > div { display: flex; align-items: center; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
+.supplement-lines > div > span { min-width: 48px; }
+.supplement-lines .balls { flex-wrap: wrap; }
+.tier-table tbody td:nth-child(2) { color: var(--accent-dark); font-weight: 660; }
+.tier-additions { margin: 0 14px 12px; padding: 10px; background: #f8f7fc; border-radius: 10px; font-size: 13px; color: var(--muted); }
+.tier-additions summary { display: flex; gap: 5px; align-items: center; font-weight: 650; color: var(--accent-dark); }
+.tier-additions[open] svg { transform: rotate(180deg); }
+.tier-additions > p, .tier-additions > .balls, .tier-additions .ledger-row-actions { margin-top: 9px; flex-wrap: wrap; }

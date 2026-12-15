@@ -4,7 +4,7 @@ import {
   Info, LockKeyhole, Radar, Search, Sparkles, WalletCards,
 } from 'lucide-react'
 import type { PlanPurchase } from './ledger-entry'
-import { TierPanel } from './tiers'
+import { selectAlternative, TierPanel } from './tiers'
 import { PlanSizing } from './plan-sizing'
 import { ExpandedSelection, PlanEvidence, TicketCheck } from './plan-evidence'
 import {
@@ -122,7 +122,7 @@ export function TicketRows({ game, plan, result, limit, winning }: { game: Game;
         </summary>
         <div className="ticket-reason">
           <p><strong>本注入选依据</strong>{plan.ticketReasons[index] || plan.reasons[0]}</p>
-          {plan.structure && <ExpandedSelection game={game} structure={plan.structure} ticket={ticket} />}
+          {plan.structure && index < (plan.baseCount ?? plan.tickets.length) && <ExpandedSelection game={game} structure={plan.structure} ticket={ticket} />}
           {outcome && winning && <TicketCheck game={game} ticket={ticket} draw={winning} outcome={outcome} grouped={grouped} />}
         </div>
       </details>
@@ -157,27 +157,33 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
   const missingBudget = !custom && form !== 'single' && preferredCost != null && !budget
   const resource = useRemote<Preview | null>(loadingForms || (custom && !selectedSizes) || missingBudget ? null : '/api/preview?' + query, version)
   const preview = resource.data
-  const retained = params.get('retain') === '1' && !!preview?.plan.retention?.alternative
-  const plan = retained ? preview?.plan.retention?.alternative : preview?.plan
-  const mode: Record<string, string> = retained ? { retain: '1' } : {}
+  const plan = selectAlternative(preview?.plan, true) ? preview?.plan.retention?.alternative : preview?.plan
+  const added = plan && preview?.tier?.addedIndices && plan.retention?.independentKept != null
+    ? preview.tier.addedIndices.map(index => plan.tickets[index])
+    : plan?.form === 'single' && plan.role === 'primary' && count > 4 ? plan.tickets.slice(count - 4) : []
   const ticketList = plan && preview && <PlanTicketList key={[preview.issue.issue, plan.version, plan.role, plan.cost, selectedSizes].join('/')} game={game} plan={plan} />
   const playLabel = overview && overview.plays.length > 1
     ? overview.plays.find(option => option.id === plan?.play)?.label
     : undefined
 
-  async function copy(scope: 'structure' | 'full') {
+  async function copy(scope: 'structure' | 'full' | 'added') {
     if (!plan || !preview) return
     const zones = plan.structure?.zones.map(zone => zone.label + ' ' +
       (zone.fixed.length ? '胆码 ' + zone.fixed.map(n => pad(n, game)).join(' ') + ' · 拖码 ' : '') +
       zone.pool.map(n => pad(n, game)).join(' ')) || []
     const title = [games[game].label + ' 第 ' + preview.issue.issue + ' 期', playLabel, plan.structure?.label || '单式', plan.name].filter(Boolean).join(' · ')
-    const lines = scope === 'structure' ? zones : [title,
-      plan.tickets.length + ' 注 · 模拟成本 ' + money(plan.cost),
-      ...zones,
-      ...plan.tickets.map((ticket, i) => (i + 1) + '. ' + ticket.main.map(n => pad(n, game)).join(' ') + (ticket.extra.length ? ' + ' + ticket.extra.map(n => pad(n, game)).join(' ') : ''))]
+    const enumerate = (tickets: Plan['tickets']) => tickets.map((ticket, i) => (i + 1) + '. ' +
+      ticket.main.map(n => pad(n, game)).join(' ') + (ticket.extra.length ? ' + ' + ticket.extra.map(n => pad(n, game)).join(' ') : ''))
+    const lines = scope === 'added'
+      ? [title, '仅新增单式 ' + added.length + ' 注 · 不含已保留的原注', ...enumerate(added)]
+      : scope === 'structure'
+        ? plan.baseCount ? ['原号码组 ' + plan.baseCount + ' 注', ...zones, '另列单式', ...enumerate(plan.tickets.slice(plan.baseCount))] : zones
+        : [title, plan.tickets.length + ' 注 · 模拟成本 ' + money(plan.cost),
+          ...zones, ...(plan.baseCount ? ['上方号码组对应前 ' + plan.baseCount + ' 注，其余为另列单式。'] : []),
+          '完整展开清单（每注仅计一次）', ...enumerate(plan.tickets)]
     try {
       await navigator.clipboard.writeText(lines.join('\n'))
-      notice(scope === 'structure' ? '原号码组已复制。' : '票组已复制。')
+      notice(scope === 'added' ? '已复制相邻两档之间的新增单式。' : scope === 'structure' && !plan.baseCount ? '原号码组已复制。' : '票组已复制。')
     } catch {
       notice('当前浏览器无法写入剪贴板。')
     }
@@ -211,20 +217,32 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
           <div><span>{plan.form === 'single' ? '方案注数' : '展开注数'}</span><strong>{plan.tickets.length} 注</strong></div>
           <div><span>{games[game].positions.length ? '覆盖的不同数字' : '主区覆盖'}</span><strong>{uniqueCount(plan.tickets, 'main')} 个</strong></div>
         </div>
-        <TierPanel game={game} tier={preview.tier} original={preview.plan} retained={retained}
-          onChange={value => update({ retain: value ? 1 : undefined })} />
-        {plan.structure && <StructureSummary structure={plan.structure} game={game} action={
-          <button type="button" className="secondary" onClick={() => copy('structure')}><Clipboard size={16} />复制原号码组</button>
+        <TierPanel game={game} tier={preview.tier} original={preview.plan} retained />
+        {plan.form === 'single' && !!added.length && <p className="hint">包含同一期主策略前 {plan.tickets.length - added.length} 注，新增 {added.length} 注。</p>}
+        {plan.structure && <StructureSummary structure={plan.structure} game={game} bundle={plan} action={
+          <button type="button" className="secondary" onClick={() => copy('structure')}><Clipboard size={16} />{plan.baseCount ? '复制分票清单' : '复制原号码组'}</button>
         } />}
         {!plan.structure && ticketList}
         <div className="panel-tail ledger-row-actions">
           <button type="button" className="ledger-primary" onClick={() => onPurchase({ plan, issue: preview.issue, playLabel })}><WalletCards size={16} />记为已购</button>
           <button type="button" className="secondary" onClick={() => copy('full')}><Clipboard size={16} />复制票组</button>
           {preview.frozen && <button type="button" className="text-button" onClick={() => navigate('archives', game,
-            preview.issue.issue + '?' + new URLSearchParams({ ...mode, play: plan.play, form: plan.form, cost: String(plan.cost), role: plan.role }))}>查看冻结档案</button>}
+            preview.issue.issue + '?' + new URLSearchParams({ play: plan.play, form: plan.form, cost: String(plan.cost), role: plan.role }))}>查看冻结档案</button>}
           {!custom && (plan.form !== 'single' || plan.tickets.length === 8) && <button type="button" className="text-button" onClick={() => navigate('review', game,
-            '?' + new URLSearchParams({ ...mode, play: plan.play, form: plan.form, cost: String(plan.cost), historical: 'true' }))}>同规格回放</button>}
+            '?' + new URLSearchParams({ play: plan.play, form: plan.form, cost: String(plan.cost), historical: 'true' }))}>同规格回放</button>}
         </div>
+        {!!added.length && <details className="tier-additions">
+          <summary><ChevronDown size={15} />已买上一档 {plan.tickets.length - added.length} 注？只看新增 {added.length} 注</summary>
+          <p>请先核对已购票与本期上一档完全一致。下方单式已包含在整组内，请勿重复记账。</p>
+          {added.map((ticket, index) => <Balls key={index} game={game} ticket={ticket} size="small" />)}
+          <div className="ledger-row-actions">
+            <button type="button" className="secondary" onClick={() => copy('added')}>复制新增单式</button>
+            <button type="button" className="secondary" onClick={() => onPurchase({ issue: preview.issue, playLabel, plan: {
+              ...plan, name: plan.name + ' · 仅新增', version: plan.version + '-added', form: 'single', structure: undefined,
+              retention: undefined, baseCount: undefined, tickets: added, cost: added.length * (plan.cost / plan.tickets.length),
+            } })}>只记新增 {money(added.length * (plan.cost / plan.tickets.length))}</button>
+          </div>
+        </details>}
         {plan.structure && ticketList}
       </section>
       <div className="detail-aside">

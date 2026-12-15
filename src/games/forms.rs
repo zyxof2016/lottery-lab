@@ -440,7 +440,7 @@ fn generate_structured(
                 reasons.push("按你指定的胆码、拖码或各位置的号码个数生成。".into())
             }
             SizingMode::Budget => {
-                reasons.push("按此成本档的号码个数组票，三套策略采用相同规格。".into())
+                reasons.push("按此成本档的号码个数组票，各独立方案采用相同规格。".into())
             }
             SizingMode::Adaptive {
                 reasons: decision, ..

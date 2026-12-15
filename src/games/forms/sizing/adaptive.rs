@@ -39,7 +39,7 @@ pub(super) fn choose<'a>(
     };
     let selection = shapes.iter().min_by_key(|shape| score(shape))?;
     let mut reasons = vec![format!(
-        "自动胆拖按同成本的合法规格比较，选择 {count} 个胆码。三套策略用同样的号码个数组票。",
+        "自动胆拖按同成本的合法规格比较，选择 {count} 个胆码。各独立方案使用同样的号码个数。",
         count = selection.specs.iter().map(|spec| spec.fixed).sum::<usize>()
     )];
     for (index, spec) in selection
@@ -131,12 +131,12 @@ pub(super) fn choose_scored<'a>(
     };
     let mut reasons = vec![if dantuo {
         format!(
-            "自动胆拖按同成本的合法规格比较，本期选 {}。三套策略用同样的号码个数组票。",
+            "自动胆拖按同成本的合法规格比较，本期选 {}。各独立方案使用同样的号码个数。",
             describe(selection)
         )
     } else {
         format!(
-            "同成本下比较号码个数在各位置的分配，本期为{}。三套策略用同样的分配。",
+            "同成本下比较号码个数在各位置的分配，本期为{}。各独立方案使用同样的分配。",
             describe(selection)
         )
     }];

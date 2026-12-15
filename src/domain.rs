@@ -364,6 +364,9 @@ pub struct Plan {
     pub trace: Trace,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention: Option<Retention<Plan>>,
+    /// For a split plan, the structure expands to this prefix; the rest are individual lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_count: Option<usize>,
 }
 
 /// An absent field on the parent means this comparison was never run (legacy archives).
@@ -373,6 +376,10 @@ pub struct Plan {
 pub struct Retention<T> {
     pub lower_count: usize,
     pub kept: usize,
+    /// New captures put the cumulative plan first and the independent control second.
+    /// Absent on v1 captures, which used the opposite order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub independent_kept: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alternative: Option<Box<T>>,
 }
@@ -572,6 +579,8 @@ pub struct PlanResult {
     pub retention: Option<Retention<PlanResult>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lower_wins: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lower_prize: Option<Money>,
 }
 
 pub fn digest(data: &[u8]) -> String {

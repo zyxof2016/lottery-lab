@@ -49,16 +49,20 @@ export type GameOverview = {
 export type Overview = { now: string; games: GameOverview[] }
 
 export type Candidate = { number: number; rank: number; occurrences: number }
-type Retention<T> = { lowerCount: number; kept: number; alternative?: T }
+type Retention<T> = { lowerCount: number; kept: number; independentKept?: number; alternative?: T }
 export type Tier = {
   cost: number
   count: number
   kept: number
   zones: TicketStructure['zones']
-  settlement: { prize: number | null; lost: { ticket: Ticket; outcome: Outcome }[] } | null
+  lowerSplit?: boolean
+  independent?: Tier
+  addedIndices?: number[]
+  settlement: { wins: number; prize: number | null; lost: { ticket: Ticket; outcome: Outcome }[] } | null
 }
 export type Plan = {
   retention?: Retention<Plan>
+  baseCount?: number
   play: string
   form: Form
   structure?: TicketStructure
@@ -133,6 +137,7 @@ export type ReplayDetail = { tier?: Tier; inputIssue: string; draw: Draw; plan: 
 export type ComparisonValue = {
   retention?: Retention<ComparisonValue>
   lowerWins?: number
+  lowerPrize?: number
   positiveWins: number
   role: Role
   version: string

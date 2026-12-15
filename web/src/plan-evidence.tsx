@@ -98,7 +98,7 @@ function RankedCandidates({ plan }: { plan: Plan }) {
 export function DiagnosisPanel({ game, plan, result, diagnoses, guide }: { game: Game; plan?: Plan; result: PlanResult; diagnoses?: Diagnosis[] | null; guide?: PrizeGuide }) {
   const rows = diagnoses ?? result.diagnoses
   const separateExtra = game === 'qlc' || Boolean(games[game].extraCount)
-  const kl8Zone = game === 'kl8' ? plan?.structure?.zones[0] : undefined
+  const kl8Zone = game === 'kl8' && !plan?.baseCount ? plan?.structure?.zones[0] : undefined
   const zeroHits = game === 'kl8' ? result.outcomes.filter(item => item.main === 0 && item.grade).length : 0
   return <section className="panel diagnose">
     <PanelHeading title="命中与未命中原因" action={<span className="feature-icon"><ScanSearch size={18} /></span>} />

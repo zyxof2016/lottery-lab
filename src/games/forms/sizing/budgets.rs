@@ -327,28 +327,40 @@ mod tests {
                                         .filter(|t| plan.tickets.contains(t))
                                         .count()
                                 );
+                                assert_eq!(pair.kept, pair.lower_count);
+                                assert!(low.tickets.iter().all(|t| plan.tickets.contains(t)));
+                                let base = plan.base_count.unwrap_or(plan.tickets.len());
+                                let inputs = plan
+                                    .structure
+                                    .as_ref()
+                                    .unwrap()
+                                    .zones
+                                    .iter()
+                                    .map(|z| forms::manual::EntryNumbers {
+                                        fixed: z.fixed.clone(),
+                                        pool: z.pool.clone(),
+                                    })
+                                    .collect();
+                                assert_eq!(
+                                    forms::manual::schema(game, &play, form)?
+                                        .tickets(game, form, inputs)?,
+                                    plan.tickets[..base]
+                                );
                                 if let Some(alt) = &pair.alternative {
-                                    assert!(pair.kept < pair.lower_count);
                                     assert!(alt.retention.is_none());
-                                    assert_eq!(alt.form, form);
-                                    assert_eq!(alt.cost, plan.cost);
-                                    assert_eq!(alt.tickets.len(), plan.tickets.len());
-                                    assert!(low.tickets.iter().all(|t| alt.tickets.contains(t)));
-                                    let inputs = alt
-                                        .structure
-                                        .as_ref()
-                                        .unwrap()
-                                        .zones
-                                        .iter()
-                                        .map(|z| forms::manual::EntryNumbers {
-                                            fixed: z.fixed.clone(),
-                                            pool: z.pool.clone(),
-                                        })
-                                        .collect();
                                     assert_eq!(
-                                        forms::manual::schema(game, &play, form)?
-                                            .tickets(game, form, inputs)?,
-                                        alt.tickets
+                                        alt.tickets,
+                                        budget.resolve(&request)?.generate(&request)?.tickets
+                                    );
+                                    assert_eq!(alt.cost, plan.cost);
+                                    assert_eq!(
+                                        pair.independent_kept,
+                                        Some(
+                                            low.tickets
+                                                .iter()
+                                                .filter(|t| alt.tickets.contains(t))
+                                                .count()
+                                        )
                                     );
                                 }
                             }

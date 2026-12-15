@@ -212,6 +212,9 @@ impl From<&Plan> for ArchiveOption {
             budget_limits: plan.budget_limits.clone(),
             preset_label: plan.preset_label.clone(),
             zone_label: structure.filter(|_| plan.form.is_multiple()).map(|s| {
+                if let Some(base) = plan.base_count {
+                    return format!("原号码组 {base} 注 + 单式 {} 注", plan.tickets.len() - base);
+                }
                 s.zones
                     .iter()
                     .map(|z| format!("{} {} 个", z.label, z.pool.len()))

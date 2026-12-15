@@ -70,7 +70,7 @@ export function PlanPurchaseDialog({ selection, ledger, close, onSaved }: {
       const multiplier = readMultiplier(times)
       const row = await ledger.add({
         game, issue: issue.issue, play: plan.play, form: plan.form || 'single', multiplier,
-        numbers: { kind: 'recommendation', tickets, structure: plan.structure, name: plan.name, version: plan.version },
+        numbers: { kind: 'recommendation', tickets, structure: plan.structure, baseCount: plan.baseCount, name: plan.name, version: plan.version },
       }, readAmount(paid, null))
       onSaved(row)
     } catch (error) {
@@ -95,8 +95,8 @@ export function PlanPurchaseDialog({ selection, ledger, close, onSaved }: {
           <span>第 {index + 1} 注</span><Balls game={game} ticket={ticket} size="small" />
         </label>)}</div>
       </> : <>
-        <p className="ledger-context">按整张票型入账，共 {tickets.length} 个展开组合。</p>
-        {plan.structure && <StructureSummary game={game} structure={plan.structure} />}
+        <p className="ledger-context">{plan.baseCount ? "原号码组和另列单式一起入账" : "按整张票型入账"}，共 {tickets.length} 个展开组合。</p>
+        {plan.structure && <StructureSummary game={game} bundle={plan} structure={plan.structure} />}
       </>}
       <div className="ledger-amounts">
         <NumberField id={multiplierId} label="票面倍数" value={times} change={(_, value) => setTimes(value)} numeric maxLength={2} />

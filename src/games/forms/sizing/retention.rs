@@ -20,14 +20,14 @@ use crate::{
 use serde::Serialize;
 use std::collections::BTreeSet;
 
-pub fn previous(game: Game, play: &str, form: Form, cost: Money) -> anyhow::Result<Option<Budget>> {
+pub fn previous(game: Game, play: &str, form: Form, cost: Money) -> anyhow::Result<Vec<Budget>> {
     if form == Form::Single {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     Ok(budgets::list(game, play, form)?
         .into_iter()
-        .rev()
-        .find(|b| b.option.cost < cost))
+        .take_while(|b| b.option.cost < cost)
+        .collect())
 }
 
 pub fn adjacent<'a>(plans: &'a [Plan], high: &Plan) -> Option<&'a Plan> {
@@ -65,18 +65,146 @@ pub fn attach(request: &Request<'_>, low: &Plan, high: &mut Plan) -> anyhow::Res
         return Ok(());
     }
     let lower_count = low.tickets.len();
-    let kept = lower_count - difference(low, high).len();
-    let alternative = if kept == lower_count {
+    let independent_kept = lower_count - difference(low, high).len();
+    let version = format!("{}-grow-v2", high.version);
+    let alternative = if independent_kept == lower_count {
         None
     } else {
-        build(request, low, high)?.map(Box::new)
+        let combined = if low.base_count.is_none() {
+            build(request, low, high)?
+        } else {
+            None
+        };
+        let combined = match combined {
+            Some(plan) => plan,
+            None => split(request, low, high)?,
+        };
+        Some(Box::new(std::mem::replace(high, combined)))
     };
+    let unit = manual::schema(request.game, request.play, high.form)?.unit_cost;
+    anyhow::ensure!(
+        high.cost <= forms::MAX_RECOMMENDED_COST
+            && high.cost == high.tickets.len() as Money * unit
+            && high.tickets.iter().collect::<BTreeSet<_>>().len() == high.tickets.len()
+            && difference(low, high).is_empty(),
+        "加码方案未通过原注、去重或成本核验"
+    );
+    high.version = version;
     high.retention = Some(Retention {
         lower_count,
-        kept,
+        kept: lower_count,
+        independent_kept: Some(independent_kept),
         alternative,
     });
     Ok(())
+}
+
+// A single legal structure cannot always contain the previous tier. Keep its entire
+// expansion, then alternate close and diverse candidates from the same play.
+fn split(request: &Request<'_>, low: &Plan, high: &Plan) -> anyhow::Result<Plan> {
+    let game = request.game;
+    let mut plan = high.clone();
+    plan.name.push_str(" · 原票加单式");
+    plan.structure.clone_from(&low.structure);
+    plan.base_count = Some(low.base_count.unwrap_or(low.tickets.len()));
+    plan.tickets.clone_from(&low.tickets);
+    plan.trace = Trace {
+        selection_order: vec![
+            "保留上一档全部原注。合并本档独立方案和同一玩法的 12 注主策略单式，剔除重复组合。"
+                .into(),
+            "交替选取与原注重合最多的组合、与已选注最大重合最少的组合。同分按候选顺序。".into(),
+            "定位玩法按同一位置比较，其余玩法按区比较相同号码，重号按实际次数计算。".into(),
+        ],
+        ..Trace::default()
+    };
+    plan.ticket_reasons = vec!["沿用上一档原注。".into(); low.tickets.len()];
+    let positional = game.positional() && !matches!(high.play.as_str(), "group3" | "group6");
+    let overlap = |a: &Ticket, b: &Ticket| {
+        let hits = |x: &[u8], y: &[u8]| {
+            if positional {
+                x.iter().zip(y).filter(|(p, q)| p == q).count()
+            } else {
+                x.iter()
+                    .enumerate()
+                    .filter(|&(i, n)| {
+                        x[..i].iter().filter(|&v| v == n).count()
+                            < y.iter().filter(|&v| v == n).count()
+                    })
+                    .count()
+            }
+        };
+        hits(&a.main, &b.main) + hits(&a.extra, &b.extra)
+    };
+    let singles = crate::games::generate(&Request {
+        count: adaptive::REFERENCE_TICKETS,
+        ..*request
+    })?;
+    // KL8 pick N from N+1: removing each number once enumerates the whole pool.
+    // Put unused lines first among ties to reinforce the existing group.
+    let mut close = Vec::new();
+    if game == Game::Kl8 {
+        let pool: BTreeSet<_> = low
+            .tickets
+            .iter()
+            .flat_map(|t| t.main.iter().copied())
+            .collect();
+        if pool.len() == low.tickets[0].main.len() + 1 {
+            for skip in &pool {
+                close.push(Ticket::new(
+                    pool.iter().filter(|n| *n != skip).copied().collect(),
+                    vec![],
+                ));
+            }
+            plan.trace.selection_order.insert(
+                1,
+                "低档号码池比每注多一个号码，依次去掉一个号码得到的未选组合在同分时优先。".into(),
+            );
+        }
+    }
+    let mut seen: BTreeSet<_> = low.tickets.iter().collect();
+    let mut candidates: Vec<_> = close
+        .iter()
+        .chain(&high.tickets)
+        .chain(&singles.tickets)
+        .filter(|t| seen.insert(*t))
+        .map(|t| {
+            let common = low
+                .tickets
+                .iter()
+                .map(|old| overlap(t, old))
+                .max()
+                .unwrap_or(0);
+            (t, common, common)
+        })
+        .collect();
+    let added = high.tickets.len() - low.tickets.len();
+    for i in 0..added {
+        let near = i % 2 == 0;
+        let index = (0..candidates.len())
+            .min_by_key(|&j| {
+                let (_, old, current) = candidates[j];
+                if near { usize::MAX - old } else { current }
+            })
+            .ok_or_else(|| anyhow::anyhow!("缺少足够的不重复单式"))?;
+        let (ticket, old, current) = candidates.remove(index);
+        for (other, _, max) in &mut candidates {
+            *max = (*max).max(overlap(ticket, other));
+        }
+        plan.tickets.push(ticket.clone());
+        plan.ticket_reasons.push(if near {
+            format!("新增单式，与原注最多重合 {old} 个，优先补充相近组合。")
+        } else {
+            format!("新增单式，与已选注最多重合 {current} 个，优先分散覆盖。")
+        });
+    }
+    plan.reasons = vec![
+        format!(
+            "完整保留上一档 {} 注，另列 {added} 注不同的单式。",
+            low.tickets.len()
+        ),
+        "本档分票列出。原号码组只覆盖基础部分，单式按清单逐注核对。".into(),
+    ];
+    Ok(plan)
 }
 
 fn build(request: &Request<'_>, low: &Plan, high: &Plan) -> anyhow::Result<Option<Plan>> {
@@ -252,7 +380,6 @@ fn retained_plan(
         .any(|(a, b)| a.fixed.len() != b.fixed.len() || a.pool.len() != b.pool.len());
     let mut plan = high.clone();
     plan.name.push_str(" · 保留低档组合");
-    plan.version.push_str("-retain-v1");
     plan.reasons = vec![
         format!(
             "完整保留相邻低档独立方案的 {} 注，再增加 {} 注，成本与本档独立方案相同。",
@@ -308,10 +435,17 @@ pub struct Tier {
     kept: usize,
     zones: Vec<NumberZone>,
     settlement: Option<LowerSettlement>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    added_indices: Vec<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    independent: Option<Box<Tier>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    lower_split: bool,
 }
 
 #[derive(Serialize)]
 struct LowerSettlement {
+    wins: usize,
     prize: Option<Money>,
     lost: Vec<LostTicket>,
 }
@@ -329,7 +463,21 @@ pub fn compare(low: &Plan, high: &Plan, result: Option<&PlanResult>) -> Option<T
         count: low.tickets.len(),
         kept: low.tickets.len() - missing.len(),
         zones: low.structure.as_ref()?.zones.clone(),
+        lower_split: low.base_count.is_some(),
+        added_indices: if missing.is_empty() {
+            difference(high, low).into_iter().map(|(i, _)| i).collect()
+        } else {
+            vec![]
+        },
+        independent: high
+            .retention
+            .as_ref()
+            .filter(|pair| pair.independent_kept.is_some())
+            .and_then(|pair| pair.alternative.as_ref())
+            .and_then(|other| compare(low, other, result))
+            .map(Box::new),
         settlement: result.map(|r| LowerSettlement {
+            wins: r.wins,
             prize: r.prize,
             lost: missing
                 .into_iter()
@@ -371,8 +519,11 @@ mod tests {
         assert!(original.get("retention").is_none());
         attach(&request, &low, &mut high)?;
         let pair = high.retention.as_ref().unwrap();
-        assert_eq!((pair.lower_count, pair.kept), (4, 0));
-        let alt = pair.alternative.as_ref().unwrap();
+        assert_eq!(
+            (pair.lower_count, pair.kept, pair.independent_kept),
+            (4, 4, Some(0))
+        );
+        let alt = &high;
         let zone = &alt.structure.as_ref().unwrap().zones[0];
         assert_eq!(zone.fixed, [38, 48, 66]);
         assert_eq!(zone.pool, [4, 6, 32, 53, 55, 57, 61, 76]);
@@ -385,7 +536,11 @@ mod tests {
         let mut larger = generate(2)?;
         attach(&request, &high, &mut larger)?;
         assert_eq!(larger.tickets.len(), 16);
-        assert!(larger.retention.unwrap().alternative.is_none());
+        assert_eq!(larger.base_count, Some(8));
+        assert!(larger.tickets.starts_with(&high.tickets));
+        assert_eq!(larger.tickets.iter().collect::<BTreeSet<_>>().len(), 16);
+        let change = compare(&high, &larger, None).unwrap();
+        assert_eq!(change.added_indices, (8..16).collect::<Vec<_>>());
 
         let mut draw = Draw {
             game,
@@ -401,15 +556,18 @@ mod tests {
             pool: None,
         };
         let pending = games::settle(game, &high, &draw);
-        assert_eq!(pending.prize, Some(0));
-        assert_eq!(pending.retention.unwrap().alternative.unwrap().prize, None);
+        assert_eq!(pending.prize, None);
+        assert_eq!(
+            pending.retention.unwrap().alternative.unwrap().prize,
+            Some(0)
+        );
         draw.prizes.insert("x10z5".into(), 300);
         let first = games::settle(game, &low, &draw);
         let second = games::settle(game, &high, &draw);
         let changed = second.retention.unwrap().alternative.unwrap();
         assert_eq!(
             (first.prize, second.prize, changed.prize),
-            (Some(900), Some(0), Some(1200))
+            (Some(900), Some(1200), Some(0))
         );
         let legacy: Plan = serde_json::from_value(original)?;
         let tier = compare(&low, &legacy, Some(&first)).unwrap();
@@ -446,7 +604,8 @@ mod tests {
         let low = plan("0:2,0:5,0:1")?;
         let mut high = plan("0:2,0:2,0:4")?;
         attach(&request, &low, &mut high)?;
-        let mut other = *high.retention.unwrap().alternative.unwrap();
+        let mut other = high;
+        assert!(other.retention.take().unwrap().alternative.is_some());
         assert_eq!(other.cost, 3200);
         assert!(
             low.tickets

@@ -53,6 +53,15 @@ pub fn single_order(game: Game, play: &str, role: Role, version: &str) -> Vec<St
     }
     let challenger = role == Role::Challenger;
     let rules: &[&str] = match game {
+        Game::Ssq if version.ends_with("prefix-v2") => &[
+            if challenger {
+                "取近 30 期出现次数最高的 24 个红球，同次数按期次种子排序。"
+            } else {
+                "取近 30 期出现次数最高的 18 个红球，同次数按期次种子排序。"
+            },
+            "每注在池中抽 256 组红球，取此前使用次数平方和最小的一组，同分取先抽到的。",
+            "沿用 8 注档的前几注，超过 8 注后再从剩余蓝球中抽取。两段各按蓝球升序分配。",
+        ],
         Game::Ssq => &[
             "红球按近 30 期出现次数从高到低排列，同次数由期次种子确定先后。",
             if challenger {

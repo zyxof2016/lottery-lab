@@ -334,7 +334,7 @@ impl Lab {
             None
         } else {
             let previous = retention::previous(game, play, form, plan.cost)?;
-            with_lower(&request, previous.as_ref(), &mut plan)?
+            with_lower(&request, &previous, &mut plan)?
                 .and_then(|low| retention::compare(&low, &plan, None))
         };
         Ok(Some(Preview {
@@ -504,7 +504,7 @@ impl Lab {
                         let request = Request { role, ..request };
                         let mut plan = budget.generate(&request)?;
                         let lower = if role == Role::Primary {
-                            with_lower(&request, previous.as_ref(), &mut plan)?
+                            with_lower(&request, &previous, &mut plan)?
                         } else {
                             None
                         };
@@ -594,7 +594,7 @@ impl Lab {
         let request = replay_request(play, role, &draw.draw, &history);
         let previous = retention::previous(game, play, budget.form, budget.option.cost)?;
         let mut plan = budget.resolve(&request)?.generate(&request)?;
-        let lower = with_lower(&request, previous.as_ref(), &mut plan)?;
+        let lower = with_lower(&request, &previous, &mut plan)?;
         let result = games::settle_with_lower(game, &plan, &draw.draw, lower.as_ref());
         let tier = lower.and_then(|low| {
             let settled = games::settle(game, &low, &draw.draw);
@@ -630,15 +630,22 @@ fn replay_request<'a>(
 
 fn with_lower(
     request: &Request<'_>,
-    previous: Option<&Budget>,
+    previous: &[Budget],
     plan: &mut Plan,
 ) -> anyhow::Result<Option<Plan>> {
-    let Some(budget) = previous else {
-        return Ok(None);
-    };
-    let low = budget.resolve(request)?.generate(request)?;
-    retention::attach(request, &low, plan)?;
-    Ok(Some(low))
+    // Reconstruct the same ascending ladder used at freeze time, including split tiers.
+    let mut lower = None;
+    for budget in previous {
+        let mut current = budget.resolve(request)?.generate(request)?;
+        if let Some(low) = &lower {
+            retention::attach(request, low, &mut current)?;
+        }
+        lower = Some(current);
+    }
+    if let Some(low) = &lower {
+        retention::attach(request, low, plan)?;
+    }
+    Ok(lower)
 }
 
 pub enum ReviewScope {
@@ -749,6 +756,8 @@ struct ComparisonValue {
     #[serde(skip_serializing_if = "Option::is_none")]
     lower_wins: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    lower_prize: Option<Money>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     retention: Option<crate::domain::Retention<ComparisonValue>>,
     role: Role,
     version: String,
@@ -766,9 +775,11 @@ impl From<PlanResult> for ComparisonValue {
     fn from(result: PlanResult) -> Self {
         Self {
             lower_wins: result.lower_wins,
+            lower_prize: result.lower_prize,
             retention: result.retention.map(|pair| crate::domain::Retention {
                 lower_count: pair.lower_count,
                 kept: pair.kept,
+                independent_kept: pair.independent_kept,
                 alternative: pair.alternative.map(|alt| Box::new(Self::from(*alt))),
             }),
             role: result.role,
@@ -982,6 +993,20 @@ mod tests {
             serde_json::to_value(frozen.tier)?
         );
         let alt = frozen.plan.retention.unwrap().alternative.unwrap();
+        let top = budgets::list(game, "pick10", Form::Dantuo)?.pop().unwrap();
+        let split = lab
+            .preview(
+                game,
+                "pick10",
+                Form::Dantuo,
+                ARCHIVE_TICKETS,
+                Role::Primary,
+                PreviewSizing::Budget(&top),
+            )?
+            .unwrap();
+        assert!(split.frozen);
+        assert_eq!(split.plan.base_count, Some(8));
+        assert!(split.plan.tickets.starts_with(&frozen.plan.tickets));
         let mut draw = Draw {
             issue: next.issue.clone(),
             date: next.date,
@@ -999,6 +1024,7 @@ mod tests {
         let pending = lab.compare(game, "pick10", scope(), 10)?;
         let original = &pending.rows[0].results[0];
         assert_eq!(original.lower_wins, Some(3));
+        assert!(original.prize.is_none());
         assert_eq!(
             original
                 .retention
@@ -1008,23 +1034,39 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .prize,
-            None
+            Some(0)
         );
         draw.prizes.insert("x10z5".into(), 300);
         lab.store()?.ingest(&[draw], next.draw_at)?;
         let updated = lab.compare(game, "pick10", scope(), 10)?;
         let original = &updated.rows[0].results[0];
-        assert_eq!(original.prize, Some(0));
-        let retained = original
+        assert_eq!(original.prize, Some(1200));
+        assert_eq!(original.lower_prize, Some(900));
+        let independent = original
             .retention
             .as_ref()
             .unwrap()
             .alternative
             .as_ref()
             .unwrap();
-        assert_eq!(retained.prize, Some(1200));
-        assert_eq!(retained.version, alt.version);
+        assert_eq!(independent.prize, Some(0));
+        assert_eq!(independent.version, alt.version);
         assert_eq!(updated.rows[0].results.len(), 3);
+        let split_result = lab.compare(
+            game,
+            "pick10",
+            ReviewScope::Archived {
+                form: Form::Dantuo,
+                cost: Some(3200),
+            },
+            10,
+        )?;
+        let top = &split_result.rows[0].results[0];
+        assert_eq!(
+            (top.lower_wins, top.lower_prize),
+            (Some(original.wins), original.prize)
+        );
+        assert!(top.wins >= original.wins);
         Ok(())
     }
 
@@ -1084,7 +1126,7 @@ mod tests {
         assert!(dantuo.frozen);
         assert_eq!(dantuo.plan.tickets.len(), 8);
         assert!(dantuo.plan.structure.is_some());
-        assert!(dantuo.plan.version.ends_with("-adaptive-v1"));
+        assert!(dantuo.plan.version.ends_with("-adaptive-v1-grow-v2"));
         let sizing =
             games::forms::sizing::prepare(game, game.default_play(), Form::DantuoBoth, "3:5,0:2")?;
         let custom = lab

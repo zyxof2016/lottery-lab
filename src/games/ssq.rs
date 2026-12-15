@@ -103,14 +103,26 @@ pub fn generate(request: &Request<'_>) -> Plan {
     rank.sort_by_key(|&(_, count, tie)| (std::cmp::Reverse(count), tie));
 
     let challenger = request.role == Role::Challenger;
-    let cutoff =
-        (6 + request.count * if challenger { 3 } else { 2 }).min(if challenger { 24 } else { 18 });
+    // Use the existing eight-line archive as the common prefix at every stake.
+    let cutoff = if challenger { 24 } else { 18 };
     let pool: Vec<_> = rank
         .iter()
         .take(cutoff)
         .map(|&(number, _, _)| number)
         .collect();
-    let blue_order = rng.sample(&blues, request.count);
+    let mut blue_order = rng.sample(&blues, super::ARCHIVE_TICKETS);
+    if request.count > blue_order.len() {
+        let rest: Vec<_> = blues
+            .into_iter()
+            .filter(|n| !blue_order.contains(n))
+            .collect();
+        blue_order.extend(
+            request
+                .rng("more-blues")
+                .sample(&rest, request.count - blue_order.len()),
+        );
+    }
+    blue_order.truncate(request.count);
     let mut uses = [0_usize; 34];
     let mut tickets = Vec::new();
     let mut explanations = Vec::new();
@@ -140,7 +152,7 @@ pub fn generate(request: &Request<'_>) -> Plan {
         }
         tickets.push(Ticket::new(reds, vec![blue]));
         explanations.push(format!(
-            "本注新增 {first_time} 个红球，红球此前入选次数的平方和为 {repeat_cost}。红球候选：{ranks}。蓝球 {blue:02} 是抽出后按号升序分配的第 {} 个。", tickets.len()
+            "本注新增 {first_time} 个红球，红球此前入选次数的平方和为 {repeat_cost}。红球候选：{ranks}。蓝球 {blue:02} 分配给第 {} 注。", tickets.len()
         ));
     }
 
@@ -157,7 +169,12 @@ pub fn generate(request: &Request<'_>) -> Plan {
     let window = recent.len();
     request.plan(
         if challenger { "宽池分散" } else { "红蓝均衡" },
-        if challenger { "wide-v1" } else { "balanced-v1" },
+        match (challenger, request.count == super::ARCHIVE_TICKETS) {
+            (true, true) => "wide-v1",
+            (false, true) => "balanced-v1",
+            (true, false) => "wide-prefix-v2",
+            (false, false) => "balanced-prefix-v2",
+        },
         tickets,
         vec![
             format!("按近 {window} 期红球出现次数排序，取前 {cutoff} 个进入候选池；同次数用期次种子确定顺序。"),

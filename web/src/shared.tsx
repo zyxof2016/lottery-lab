@@ -244,12 +244,15 @@ export function NumberHitLegend({ special }: { special: boolean }) {
   </p>
 }
 
-export function StructureSummary({ structure, game, winning, action }: {
+export function StructureSummary({ structure, game, winning, action, bundle }: {
   structure: TicketStructure; game: Game; winning?: DrawNumbers; action?: ReactNode
+  bundle?: { baseCount?: number; tickets: Ticket[] }
 }) {
+  const base = bundle?.baseCount
+  const singles = base ? bundle.tickets.slice(base) : []
   return <section className="ticket-structure" aria-label="票型号码">
     <header className="structure-heading">
-      <h3>{structure.label}</h3>{action}
+      <h3>{structure.label}{!!base && ' ' + base + ' 注 ＋ 单式 ' + singles.length + ' 注'}</h3>{action}
       {winning && <NumberHitLegend special={winning.special != null} />}
     </header>
     <div className="structure-zones">
@@ -278,5 +281,11 @@ export function StructureSummary({ structure, game, winning, action }: {
         </div>
       })}
     </div>
+    {!!base && <details className="supplement-lines" open={singles.length <= 8}>
+      <summary>另列单式 {singles.length} 注 · 与上方号码组分别计算</summary>
+      {singles.map((ticket, index) => <div key={index}><span>第 {base + index + 1} 注</span>
+        <Balls game={game} size="small" ticket={ticket} winning={winning}
+          grouped={structure.kind === 'group3' || structure.kind === 'group6'} /></div>)}
+    </details>}
   </section>
 }
