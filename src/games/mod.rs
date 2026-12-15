@@ -83,6 +83,7 @@ impl Request<'_> {
             reasons,
             ticket_reasons,
             trace,
+            retention: None,
         }
     }
 }
@@ -115,6 +116,10 @@ pub fn settle_ticket(game: Game, play: &str, ticket: &Ticket, draw: &Draw) -> Ou
 }
 
 pub fn settle(game: Game, plan: &Plan, draw: &Draw) -> PlanResult {
+    settle_with_lower(game, plan, draw, None)
+}
+
+pub fn settle_with_lower(game: Game, plan: &Plan, draw: &Draw, lower: Option<&Plan>) -> PlanResult {
     let outcomes: Vec<_> = plan
         .tickets
         .iter()
@@ -168,6 +173,23 @@ pub fn settle(game: Game, plan: &Plan, draw: &Draw) -> PlanResult {
         best_extra: best.map_or(0, |outcome| outcome.extra),
         outcomes,
         diagnoses,
+        lower_wins: lower.map(|low| {
+            low.tickets
+                .iter()
+                .filter(|t| settle_ticket(game, &low.play, t, draw).grade.is_some())
+                .count()
+        }),
+        retention: plan
+            .retention
+            .as_ref()
+            .map(|pair| crate::domain::Retention {
+                lower_count: pair.lower_count,
+                kept: pair.kept,
+                alternative: pair
+                    .alternative
+                    .as_ref()
+                    .map(|other| Box::new(settle(game, other, draw))),
+            }),
     }
 }
 

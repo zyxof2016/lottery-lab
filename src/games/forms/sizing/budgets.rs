@@ -292,6 +292,7 @@ mod tests {
                             .windows(2)
                             .all(|pair| pair[0].option.cost < pair[1].option.cost)
                     );
+                    let mut previous = None;
                     for budget in budgets {
                         assert!(budget.option.cost <= forms::MAX_RECOMMENDED_COST);
                         assert!(budget.option.ticket_count <= MAX_ARCHIVE_TICKETS);
@@ -305,10 +306,53 @@ mod tests {
                                 sample: 0,
                                 history: &[],
                             };
-                            let plan = budget.resolve(&request)?.generate(&request)?;
+                            let mut plan = budget.resolve(&request)?.generate(&request)?;
+                            if let Some(low) = &previous {
+                                super::super::retention::attach(&request, low, &mut plan)?;
+                            }
                             assert_eq!(plan.extra_budget, !budget.option.is_default);
                             assert_eq!(plan.budget_limits, budget.option.budget_limits);
                             assert!(plan.preset_label.is_none());
+                            if role != Role::Primary {
+                                assert!(plan.retention.is_none());
+                                continue;
+                            }
+                            if let Some(low) = previous {
+                                let pair = plan.retention.as_ref().unwrap();
+                                assert_eq!(pair.lower_count, low.tickets.len());
+                                assert_eq!(
+                                    pair.kept,
+                                    low.tickets
+                                        .iter()
+                                        .filter(|t| plan.tickets.contains(t))
+                                        .count()
+                                );
+                                if let Some(alt) = &pair.alternative {
+                                    assert!(pair.kept < pair.lower_count);
+                                    assert!(alt.retention.is_none());
+                                    assert_eq!(alt.form, form);
+                                    assert_eq!(alt.cost, plan.cost);
+                                    assert_eq!(alt.tickets.len(), plan.tickets.len());
+                                    assert!(low.tickets.iter().all(|t| alt.tickets.contains(t)));
+                                    let inputs = alt
+                                        .structure
+                                        .as_ref()
+                                        .unwrap()
+                                        .zones
+                                        .iter()
+                                        .map(|z| forms::manual::EntryNumbers {
+                                            fixed: z.fixed.clone(),
+                                            pool: z.pool.clone(),
+                                        })
+                                        .collect();
+                                    assert_eq!(
+                                        forms::manual::schema(game, &play, form)?
+                                            .tickets(game, form, inputs)?,
+                                        alt.tickets
+                                    );
+                                }
+                            }
+                            previous = Some(plan);
                         }
                     }
                 }

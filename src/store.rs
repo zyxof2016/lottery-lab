@@ -103,6 +103,7 @@ impl Store {
             "INSERT INTO settlement_summary
              SELECT game, issue, revision, NOT EXISTS (
                  SELECT 1 FROM json_each(s.payload) r WHERE json_extract(r.value, '$.prize') IS NULL
+                    OR json_type(r.value, '$.retention.alternative.prize') = 'null'
              ) FROM settlements s WHERE NOT EXISTS (
                  SELECT 1 FROM settlement_summary m WHERE m.game=s.game AND m.issue=s.issue AND m.revision=s.revision
              )", [],
@@ -150,7 +151,12 @@ impl Store {
                 let results: Vec<_> = capture
                     .plans
                     .iter()
-                    .map(|plan| games::settle(draw.game, plan, draw))
+                    .map(|plan| {
+                        let lower = plan.retention.as_ref().and_then(|_| {
+                            games::forms::sizing::retention::adjacent(&capture.plans, plan)
+                        });
+                        games::settle_with_lower(draw.game, plan, draw, lower)
+                    })
                     .collect();
                 tx.execute(
                     "INSERT INTO settlements VALUES (?, ?, ?, ?)",
@@ -162,7 +168,11 @@ impl Store {
                         game,
                         draw.issue,
                         revision,
-                        results.iter().all(|r| r.prize.is_some())
+                        results.iter().all(|r| r.prize.is_some()
+                            && r.retention
+                                .as_ref()
+                                .and_then(|pair| pair.alternative.as_ref())
+                                .is_none_or(|alt| alt.prize.is_some()))
                     ],
                 )?;
             }
@@ -490,7 +500,11 @@ mod tests {
         assert_eq!(row.digest, frozen.archive.digest);
         assert_eq!(
             row.settled,
-            corrected.results.iter().all(|r| r.prize.is_some())
+            corrected.results.iter().all(|r| r.prize.is_some()
+                && r.retention
+                    .as_ref()
+                    .and_then(|pair| pair.alternative.as_ref())
+                    .is_none_or(|alt| alt.prize.is_some()))
         );
         assert!(!row.excluded);
 

@@ -362,6 +362,19 @@ pub struct Plan {
     pub reasons: Vec<String>,
     pub ticket_reasons: Vec<String>,
     pub trace: Trace,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<Retention<Plan>>,
+}
+
+/// An absent field on the parent means this comparison was never run (legacy archives).
+/// When all lower tickets are already present, the original doubles as the alternative.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Retention<T> {
+    pub lower_count: usize,
+    pub kept: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alternative: Option<Box<T>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -555,6 +568,10 @@ pub struct PlanResult {
     pub covered_extra: usize,
     pub outcomes: Vec<Outcome>,
     pub diagnoses: Vec<Diagnosis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<Retention<PlanResult>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lower_wins: Option<usize>,
 }
 
 pub fn digest(data: &[u8]) -> String {

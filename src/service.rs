@@ -4,7 +4,8 @@ use crate::{
         self, ARCHIVE_TICKETS, Request,
         forms::sizing::{
             Selection,
-            budgets::{self, Budget, ResolvedBudget},
+            budgets::{self, Budget},
+            retention,
         },
     },
     official::Official,
@@ -287,13 +288,18 @@ impl Lab {
             && let Some(detail) = self.store()?.archive(game, &issue.issue)?
         {
             let capture = detail.archive.capture;
-            if let Some(plan) = capture.plans.into_iter().find(|plan| {
+            if let Some(index) = capture.plans.iter().position(|plan| {
                 plan.play == play
                     && plan.form == form
                     && plan.role == role
                     && cost.map_or(!plan.extra_budget, |cost| cost == plan.cost)
             }) {
+                let mut plans = capture.plans;
+                let plan = plans.swap_remove(index);
+                let tier = retention::adjacent(&plans, &plan)
+                    .and_then(|low| retention::compare(low, &plan, None));
                 return Ok(Some(Preview {
+                    tier,
                     input_issue: capture.input_issue,
                     issue: capture.issue,
                     plan,
@@ -310,7 +316,7 @@ impl Lab {
             sample: 0,
             history: &history,
         };
-        let plan = match sizing {
+        let mut plan = match sizing {
             PreviewSizing::Custom(selection) => {
                 games::forms::generate_sized(&request, selection, games::forms::SizingMode::Custom)
             }
@@ -324,7 +330,15 @@ impl Lab {
             }
             PreviewSizing::Default => games::forms::generate_form(&request, form),
         }?;
+        let tier = if matches!(sizing, PreviewSizing::Custom(_)) {
+            None
+        } else {
+            let previous = retention::previous(game, play, form, plan.cost)?;
+            with_lower(&request, previous.as_ref(), &mut plan)?
+                .and_then(|low| retention::compare(&low, &plan, None))
+        };
         Ok(Some(Preview {
+            tier,
             input_issue: latest.issue.clone(),
             issue,
             plan,
@@ -379,7 +393,13 @@ impl Lab {
                     };
                     let budget = budget.resolve(&request)?;
                     for role in Role::ALL {
-                        plans.push(budget.generate(&Request { role, ..request })?);
+                        let mut plan = budget.generate(&Request { role, ..request })?;
+                        if role == Role::Primary
+                            && let Some(low) = retention::adjacent(&plans, &plan)
+                        {
+                            retention::attach(&request, low, &mut plan)?;
+                        }
+                        plans.push(plan);
                     }
                 }
             }
@@ -471,6 +491,7 @@ impl Lab {
         let historical = matches!(&scope, ReviewScope::Historical(_));
         match scope {
             ReviewScope::Historical(budget) => {
+                let previous = retention::previous(game, play, budget.form, budget.option.cost)?;
                 let history = self.history(game, limit + PLAN_HISTORY)?;
                 let first = history.len().saturating_sub(limit).max(MIN_REPLAY_HISTORY);
                 for index in first..history.len() {
@@ -480,8 +501,19 @@ impl Lab {
                         replay_request(play, Role::Baseline, draw, &history[start..index]);
                     let budget = budget.resolve(&request)?;
                     let resolve = |role| {
-                        replay_plan(&Request { role, ..request }, &budget, draw)
-                            .map(|(_, result)| result)
+                        let request = Request { role, ..request };
+                        let mut plan = budget.generate(&request)?;
+                        let lower = if role == Role::Primary {
+                            with_lower(&request, previous.as_ref(), &mut plan)?
+                        } else {
+                            None
+                        };
+                        Ok::<_, anyhow::Error>(games::settle_with_lower(
+                            game,
+                            &plan,
+                            draw,
+                            lower.as_ref(),
+                        ))
                     };
                     let results = [
                         resolve(Role::Primary)?,
@@ -560,8 +592,16 @@ impl Lab {
             .map(|row| row.draw)
             .collect();
         let request = replay_request(play, role, &draw.draw, &history);
-        let (plan, result) = replay_plan(&request, &budget.resolve(&request)?, &draw.draw)?;
+        let previous = retention::previous(game, play, budget.form, budget.option.cost)?;
+        let mut plan = budget.resolve(&request)?.generate(&request)?;
+        let lower = with_lower(&request, previous.as_ref(), &mut plan)?;
+        let result = games::settle_with_lower(game, &plan, &draw.draw, lower.as_ref());
+        let tier = lower.and_then(|low| {
+            let settled = games::settle(game, &low, &draw.draw);
+            retention::compare(&low, &plan, Some(&settled))
+        });
         Ok(Some(ReplayDetail {
+            tier,
             input_issue: history.last().unwrap().issue.clone(),
             guide: crate::calculator::guide(game, play, Some(&draw.draw)),
             draw,
@@ -588,14 +628,17 @@ fn replay_request<'a>(
     }
 }
 
-fn replay_plan(
+fn with_lower(
     request: &Request<'_>,
-    budget: &ResolvedBudget<'_>,
-    draw: &Draw,
-) -> anyhow::Result<(Plan, PlanResult)> {
-    let plan = budget.generate(request)?;
-    let result = games::settle(draw.game, &plan, draw);
-    Ok((plan, result))
+    previous: Option<&Budget>,
+    plan: &mut Plan,
+) -> anyhow::Result<Option<Plan>> {
+    let Some(budget) = previous else {
+        return Ok(None);
+    };
+    let low = budget.resolve(request)?.generate(request)?;
+    retention::attach(request, &low, plan)?;
+    Ok(Some(low))
 }
 
 pub enum ReviewScope {
@@ -650,6 +693,8 @@ struct FormOption {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier: Option<retention::Tier>,
     pub issue: Issue,
     pub input_issue: String,
     pub plan: Plan,
@@ -659,6 +704,8 @@ pub struct Preview {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplayDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier: Option<retention::Tier>,
     input_issue: String,
     draw: RecordedDraw,
     plan: Plan,
@@ -691,32 +738,7 @@ impl ComparisonRow {
         Self {
             issue: draw.issue.clone(),
             date: draw.date,
-            results: results
-                .into_iter()
-                .map(|result| ComparisonValue {
-                    role: result.role,
-                    version: result.version,
-                    wins: result.wins,
-                    positive_wins: result
-                        .outcomes
-                        .iter()
-                        .filter(|outcome| {
-                            outcome.grade.is_some() && outcome.main + outcome.extra > 0
-                        })
-                        .count(),
-                    largest_ticket_prize: result
-                        .outcomes
-                        .iter()
-                        .filter_map(|outcome| outcome.prize)
-                        .max()
-                        .filter(|&prize| prize > 0),
-                    cost: result.cost,
-                    prize: result.prize,
-                    best_main: result.best_main,
-                    best_extra: result.best_extra,
-                    ticket_count: result.outcomes.len(),
-                })
-                .collect(),
+            results: results.into_iter().map(ComparisonValue::from).collect(),
         }
     }
 }
@@ -724,6 +746,10 @@ impl ComparisonRow {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ComparisonValue {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lower_wins: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retention: Option<crate::domain::Retention<ComparisonValue>>,
     role: Role,
     version: String,
     wins: usize,
@@ -734,6 +760,38 @@ struct ComparisonValue {
     best_main: usize,
     best_extra: usize,
     ticket_count: usize,
+}
+
+impl From<PlanResult> for ComparisonValue {
+    fn from(result: PlanResult) -> Self {
+        Self {
+            lower_wins: result.lower_wins,
+            retention: result.retention.map(|pair| crate::domain::Retention {
+                lower_count: pair.lower_count,
+                kept: pair.kept,
+                alternative: pair.alternative.map(|alt| Box::new(Self::from(*alt))),
+            }),
+            role: result.role,
+            version: result.version,
+            wins: result.wins,
+            positive_wins: result
+                .outcomes
+                .iter()
+                .filter(|outcome| outcome.grade.is_some() && outcome.main + outcome.extra > 0)
+                .count(),
+            largest_ticket_prize: result
+                .outcomes
+                .iter()
+                .filter_map(|outcome| outcome.prize)
+                .max()
+                .filter(|&prize| prize > 0),
+            cost: result.cost,
+            prize: result.prize,
+            best_main: result.best_main,
+            best_extra: result.best_extra,
+            ticket_count: result.outcomes.len(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -877,6 +935,96 @@ mod tests {
         draw.main.reverse();
         lab.store()?.ingest(&[draw], Utc::now())?;
         assert!(!Arc::ptr_eq(&latest, &replay(20)?));
+        Ok(())
+    }
+
+    #[test]
+    fn frozen_retention_survives_settlement_and_uses_the_same_previous_budget() -> anyhow::Result<()>
+    {
+        let lab = lab_fixture()?;
+        let game = Game::Kl8;
+        let prior = Draw {
+            game,
+            issue: "2026333".into(),
+            date: "2026-12-13".parse()?,
+            main: (1..=20).collect(),
+            extra: vec![],
+            special: None,
+            prizes: BTreeMap::new(),
+            source: "fixture".into(),
+            pool: None,
+        };
+        let next = lab.calendar.next(&prior).unwrap();
+        lab.store()?
+            .ingest(std::slice::from_ref(&prior), next.freeze_at)?;
+        let preview = || {
+            lab.preview(
+                game,
+                "pick10",
+                Form::Dantuo,
+                ARCHIVE_TICKETS,
+                Role::Primary,
+                PreviewSizing::Default,
+            )
+        };
+        let live = preview()?.unwrap();
+        assert!(!live.frozen);
+        assert!(live.tier.is_some());
+        lab.freeze_game(game, || next.freeze_at)?;
+        let frozen = preview()?.unwrap();
+        assert!(frozen.frozen);
+        assert_eq!(
+            serde_json::to_value(live.plan)?,
+            serde_json::to_value(&frozen.plan)?
+        );
+        assert_eq!(
+            serde_json::to_value(live.tier)?,
+            serde_json::to_value(frozen.tier)?
+        );
+        let alt = frozen.plan.retention.unwrap().alternative.unwrap();
+        let mut draw = Draw {
+            issue: next.issue.clone(),
+            date: next.date,
+            main: vec![
+                4, 5, 6, 7, 12, 17, 29, 33, 37, 38, 41, 44, 61, 64, 65, 71, 74, 75, 76, 77,
+            ],
+            ..prior
+        };
+        lab.store()?
+            .ingest(std::slice::from_ref(&draw), next.draw_at)?;
+        let scope = || ReviewScope::Archived {
+            form: Form::Dantuo,
+            cost: Some(1600),
+        };
+        let pending = lab.compare(game, "pick10", scope(), 10)?;
+        let original = &pending.rows[0].results[0];
+        assert_eq!(original.lower_wins, Some(3));
+        assert_eq!(
+            original
+                .retention
+                .as_ref()
+                .unwrap()
+                .alternative
+                .as_ref()
+                .unwrap()
+                .prize,
+            None
+        );
+        draw.prizes.insert("x10z5".into(), 300);
+        lab.store()?.ingest(&[draw], next.draw_at)?;
+        let updated = lab.compare(game, "pick10", scope(), 10)?;
+        let original = &updated.rows[0].results[0];
+        assert_eq!(original.prize, Some(0));
+        let retained = original
+            .retention
+            .as_ref()
+            .unwrap()
+            .alternative
+            .as_ref()
+            .unwrap();
+        assert_eq!(retained.prize, Some(1200));
+        assert_eq!(retained.version, alt.version);
+        assert_eq!(updated.rows[0].results.len(), 3);
         Ok(())
     }
 
@@ -1028,7 +1176,7 @@ mod tests {
             cost: Some(alternate.option.cost),
             play: None,
         };
-        let menu = crate::select_plan(&mut compact, &selection).ok().unwrap();
+        let (menu, _) = crate::select_plan(&mut compact, &selection).ok().unwrap();
         assert_eq!(menu.len() * 3, snapshot.archive.capture.plans.len());
         assert_eq!(compact.archive.digest, snapshot.archive.digest);
         assert_eq!(compact.archive.capture.plans.len(), 1);

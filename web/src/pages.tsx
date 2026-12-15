@@ -4,6 +4,7 @@ import {
   Info, LockKeyhole, Radar, Search, Sparkles, WalletCards,
 } from 'lucide-react'
 import type { PlanPurchase } from './ledger-entry'
+import { TierPanel } from './tiers'
 import { PlanSizing } from './plan-sizing'
 import { ExpandedSelection, PlanEvidence, TicketCheck } from './plan-evidence'
 import {
@@ -142,7 +143,7 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
   const selectedSizes = params.get('sizes') || undefined
   const preferredCost = Number(params.get('cost')) || undefined
   function update(changes: Record<string, string | number | undefined>) {
-    navigate('plan', game, filterSearch(search, changes))
+    navigate('plan', game, filterSearch(search, { retain: undefined, ...changes }))
   }
   const forms = formOptions(overview, play)
   const form = forms.find(item => item.id === preferredForm)?.id || 'single'
@@ -156,7 +157,9 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
   const missingBudget = !custom && form !== 'single' && preferredCost != null && !budget
   const resource = useRemote<Preview | null>(loadingForms || (custom && !selectedSizes) || missingBudget ? null : '/api/preview?' + query, version)
   const preview = resource.data
-  const plan = preview?.plan
+  const retained = params.get('retain') === '1' && !!preview?.plan.retention?.alternative
+  const plan = retained ? preview?.plan.retention?.alternative : preview?.plan
+  const mode: Record<string, string> = retained ? { retain: '1' } : {}
   const ticketList = plan && preview && <PlanTicketList key={[preview.issue.issue, plan.version, plan.role, plan.cost, selectedSizes].join('/')} game={game} plan={plan} />
   const playLabel = overview && overview.plays.length > 1
     ? overview.plays.find(option => option.id === plan?.play)?.label
@@ -208,6 +211,8 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
           <div><span>{plan.form === 'single' ? '方案注数' : '展开注数'}</span><strong>{plan.tickets.length} 注</strong></div>
           <div><span>{games[game].positions.length ? '覆盖的不同数字' : '主区覆盖'}</span><strong>{uniqueCount(plan.tickets, 'main')} 个</strong></div>
         </div>
+        <TierPanel game={game} tier={preview.tier} original={preview.plan} retained={retained}
+          onChange={value => update({ retain: value ? 1 : undefined })} />
         {plan.structure && <StructureSummary structure={plan.structure} game={game} action={
           <button type="button" className="secondary" onClick={() => copy('structure')}><Clipboard size={16} />复制原号码组</button>
         } />}
@@ -216,9 +221,9 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
           <button type="button" className="ledger-primary" onClick={() => onPurchase({ plan, issue: preview.issue, playLabel })}><WalletCards size={16} />记为已购</button>
           <button type="button" className="secondary" onClick={() => copy('full')}><Clipboard size={16} />复制票组</button>
           {preview.frozen && <button type="button" className="text-button" onClick={() => navigate('archives', game,
-            preview.issue.issue + '?' + new URLSearchParams({ play: plan.play, form: plan.form, cost: String(plan.cost), role: plan.role }))}>查看冻结档案</button>}
+            preview.issue.issue + '?' + new URLSearchParams({ ...mode, play: plan.play, form: plan.form, cost: String(plan.cost), role: plan.role }))}>查看冻结档案</button>}
           {!custom && (plan.form !== 'single' || plan.tickets.length === 8) && <button type="button" className="text-button" onClick={() => navigate('review', game,
-            '?' + new URLSearchParams({ play: plan.play, form: plan.form, cost: String(plan.cost), historical: 'true' }))}>同规格回放</button>}
+            '?' + new URLSearchParams({ ...mode, play: plan.play, form: plan.form, cost: String(plan.cost), historical: 'true' }))}>同规格回放</button>}
         </div>
         {plan.structure && ticketList}
       </section>

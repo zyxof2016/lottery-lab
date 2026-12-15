@@ -21,6 +21,7 @@ use games::forms::{
     sizing::{
         self,
         budgets::{self, Budget},
+        retention,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -225,7 +226,7 @@ impl From<&Plan> for ArchiveOption {
 fn select_plan(
     detail: &mut store::ArchiveDetail,
     query: &ArchiveQuery,
-) -> Result<Vec<ArchiveOption>, ApiError> {
+) -> Result<(Vec<ArchiveOption>, Option<retention::Tier>), ApiError> {
     let capture = &mut detail.archive.capture;
     let options: Vec<_> = capture
         .plans
@@ -249,13 +250,22 @@ fn select_plan(
         .or_else(|| budgets.find(|p| p.is_default))
         .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "本期没有可用的冻结方案。".into()))?;
     let role = query.role.unwrap_or(Role::Primary);
-    capture
+    let index = capture
         .plans
-        .retain(|p| p.play == play && p.form == form && p.role == role && p.cost == choice.cost);
-    let plan = capture
-        .plans
-        .first()
+        .iter()
+        .position(|p| p.play == play && p.form == form && p.role == role && p.cost == choice.cost)
         .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "本期没有该策略的冻结方案。".into()))?;
+    let plan = &capture.plans[index];
+    let tier = retention::adjacent(&capture.plans, plan).and_then(|low| {
+        let result = detail.results.iter().find(|r| {
+            r.play == low.play
+                && r.form == low.form
+                && r.role == low.role
+                && r.cost == low.cost
+                && r.version == low.version
+        });
+        retention::compare(low, plan, result)
+    });
     detail.results.retain(|r| {
         r.play == play
             && r.form == form
@@ -263,11 +273,15 @@ fn select_plan(
             && r.cost == choice.cost
             && r.version == plan.version
     });
-    Ok(options)
+    capture.plans.swap(0, index);
+    capture.plans.truncate(1);
+    Ok((options, tier))
 }
 
 #[derive(Serialize)]
 struct ArchiveView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tier: Option<retention::Tier>,
     #[serde(flatten)]
     detail: store::ArchiveDetail,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -527,10 +541,12 @@ async fn archive(
             .store()?
             .archive(game, &issue)?
             .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "该期没有冻结档案。".into()))?;
-        let options = query
-            .compact
-            .then(|| select_plan(&mut detail, &query))
-            .transpose()?;
+        let (options, tier) = if query.compact {
+            let (options, tier) = select_plan(&mut detail, &query)?;
+            (Some(options), tier)
+        } else {
+            (None, None)
+        };
         let mut guides = BTreeMap::new();
         let mut explanations = Vec::new();
         for plan in &detail.archive.capture.plans {
@@ -564,6 +580,7 @@ async fn archive(
             }
         }
         Ok(Json(ArchiveView {
+            tier,
             detail,
             options,
             explanations,

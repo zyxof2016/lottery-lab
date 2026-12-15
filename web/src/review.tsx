@@ -3,6 +3,7 @@ import { Archive, ChevronDown, Download, FlaskConical, Info, LockKeyhole } from 
 import { PageIntro, TicketRows, type Navigate } from './pages'
 import type { PlanPurchase } from './ledger-entry'
 import { DiagnosisPanel, PlanEvidence } from './plan-evidence'
+import { TierPanel, TierReview } from './tiers'
 import { ReplayValidationPanel } from './replay-validation'
 import { api, Balls, BudgetSelect, dateLabel, Empty, filterSearch, formOptions, FormSelect, fullTime, games, money, PanelHeading, PlaySelect, roleLabels, roles, singleForm, Status, StructureSummary, useRemote } from './shared'
 import type { ArchiveDetail, ArchiveOption, ArchiveRow, BudgetOption, Comparison, ComparisonValue, Draw, Form, Game, GameOverview, Plan, PlanResult, ReplayDetail, Role } from './types'
@@ -73,8 +74,10 @@ export function ArchivesPage({ game, overview, version, issue, search, navigate,
     selected ? path + '?' + filters : null, version, { keepFilters: true, cacheSize: 8 })
   const detail = record.data
   const capture = detail?.archive.capture
-  const plan = capture?.plans[0]
-  const result = detail?.results[0]
+  const original = capture?.plans[0]
+  const retained = params.get('retain') === '1' && !!original?.retention?.alternative
+  const plan = retained ? original?.retention?.alternative : original
+  const result = retained ? detail?.results[0]?.retention?.alternative : detail?.results[0]
   const explanation = detail?.explanations?.[0]
   const play = plan?.play || games[game].defaultPlay
   const form = plan?.form || 'single'
@@ -87,7 +90,7 @@ export function ArchivesPage({ game, overview, version, issue, search, navigate,
   const [exporting, setExporting] = useState(false)
 
   function change(changes: Record<string, string | number | undefined>) {
-    if (selected) navigate('archives', game, selected + filterSearch(search, changes))
+    if (selected) navigate('archives', game, selected + filterSearch(search, { retain: undefined, ...changes }))
   }
 
   async function download() {
@@ -119,7 +122,7 @@ export function ArchivesPage({ game, overview, version, issue, search, navigate,
           <span><strong>第 {row.issue} 期</strong><small>{dateLabel(row.date)} · {row.settled ? '已结算' : row.excluded ? '已排除' : row.revision ? '待奖额公布' : '等待开奖'}</small></span>
         </button>)}</div>
       </section>
-      {detail && capture && plan ? <div className="archive-detail" aria-busy={record.loading}>
+      {detail && capture && original && plan ? <div className="archive-detail" aria-busy={record.loading}>
         <section className="panel full-plan">
           <PanelHeading title={'第 ' + capture.issue.issue + ' 期'} meta={<>冻结于 {fullTime(capture.frozenAt)}<span className="archive-input"> · 第 {capture.inputIssue} 期数据截止</span></>}
             action={<button type="button" className="secondary" disabled={exporting} onClick={download}><Download size={16} />{exporting ? '正在导出' : '导出档案'}</button>} />
@@ -151,12 +154,18 @@ export function ArchivesPage({ game, overview, version, issue, search, navigate,
             <div className="plan-cost"><strong>{money(plan.cost)}</strong><span>模拟成本 · {plan.tickets.length} 注</span>
               {result && <><strong>{money(result.prize)}</strong><span>模拟奖金</span></>}</div>
           </div>
+          <TierPanel game={game} tier={detail.tier} original={original} retained={retained} result={result}
+            onChange={value => change({ retain: value ? 1 : undefined })} />
           {plan.structure && <StructureSummary structure={plan.structure} game={game} winning={detail.draw ?? undefined} />}
-          <ReviewedTickets key={[selected, play, form, plan.cost, plan.role].join('/')} game={game} plan={plan} result={result} winning={detail.draw} />
+          <ReviewedTickets key={[selected, play, form, plan.cost, plan.role, plan.version].join('/')} game={game} plan={plan} result={result} winning={detail.draw} />
           <div className="panel-tail">
             <button type="button" className="secondary" disabled={record.loading} onClick={() => onPurchase({
               plan, issue: capture.issue, playLabel: archivedPlays && archivedPlays.length > 1 ? archivedPlays.find(item => item.id === play)?.label : undefined,
             })}>记为已购</button>
+            {detail.draw && detail.tier && plan.role === 'primary' && !plan.retention && !plan.presetLabel &&
+              <button type="button" className="text-button" disabled={record.loading} onClick={() => navigate('review', game,
+                '?' + new URLSearchParams({ play, form, cost: String(plan.cost), historical: 'true', limit: '50',
+                  issue: capture.issue.issue, retain: '1' }))}>按新规则回放本期</button>}
           </div>
           <div className="hint hash"><LockKeyhole size={14} />档案摘要 <code>{detail.archive.digest}</code></div>
         </section>
@@ -180,7 +189,10 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
   const play = overview?.plays.find(item => item.id === params.get('play'))?.id ?? games[game].defaultPlay
   const preferredForm = params.get('form') || 'single'
   const preferredCost = Number(params.get('cost')) || undefined
-  const [replayIssue, setReplayIssue] = useState<string>()
+  const replayIssue = params.get('issue') || undefined
+  function setReplayIssue(issue?: string) {
+    navigate('review', game, filterSearch(search, { issue, cost: budget?.cost }))
+  }
   const [winsOnly, setWinsOnly] = useState(false)
   const archiveCount = overview?.archiveCount
   const [initialHistory, setInitialHistory] = useState<boolean>()
@@ -191,9 +203,8 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
   const limits = [7, 10, 20, 30, 40, 50]
   const limit = limits.find(n => n === Number(params.get('limit'))) ?? (historical ? 50 : 20)
   function change(changes: Record<string, string | number | undefined>) {
-    setReplayIssue(undefined)
     setWinsOnly(false)
-    navigate('review', game, filterSearch(search, { historical: String(historical), ...changes }))
+    navigate('review', game, filterSearch(search, { issue: undefined, historical: String(historical), ...changes }))
   }
   const forms = formOptions(overview, play)
   const form = forms.find(item => item.id === preferredForm)?.id || 'single'
@@ -209,13 +220,14 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
   if (budget) query.set('cost', String(budget.cost))
   const comparison = useRemote<Comparison>(!loadingScope && (form === 'single' || budget) ? '/api/compare?' + query : null, version)
   const result = comparison.data
-  const winningRows = result?.rows.filter(row => row.results.some(item => item.wins > 0)) ?? []
+  const winningRows = result?.rows.filter(row => row.results.some(item => item.wins > 0 || item.retention?.alternative?.wins)) ?? []
   const loading = loadingScope || budgets.loading || comparison.loading
   const error = budgets.error || comparison.error || (form !== 'single' && budgets.data && !budget ? '当前票型没有此成本档。' : null)
 
   function archiveTarget(issue: string) {
     const search = new URLSearchParams({ play, form })
     if (budget) search.set('cost', String(budget.cost))
+    if (params.get('retain') === '1') search.set('retain', '1')
     return issue + '?' + search
   }
 
@@ -233,6 +245,9 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
     </div>
     {form !== 'single' && preferredCost != null && budget && !preferredBudget && <p className="hint">当前复盘范围没有 {money(preferredCost)} 成本档，已显示默认档。</p>}
     {result && result.rows.length > 0 ? <>
+      {historical && replayIssue && !result.rows.some(row => row.issue === replayIssue) &&
+        <p className="hint">第 {replayIssue} 期不在可回放范围内，请查看冻结档案。</p>}
+      <TierReview comparison={result} showPositive={game === 'kl8' && Number(play.slice(4)) >= 7} />
       {historical && result.validation && <ReplayValidationPanel validation={result.validation} />}
       <section className="panel comparison-summary">
         <PanelHeading title={historical ? '逐期票组汇总' : '真实留档对照'} meta={'共同期次 ' + result.rows.length + ' 期 · 奖额完整 ' + result.qualified + ' 期 · 每套每期 ' + money(result.rows[0].results[0].cost) + ' / ' + result.rows[0].results[0].ticketCount + ' 注'}
@@ -264,10 +279,12 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
               <button type="button" className="text-button" onClick={() => navigate('archives', game, archiveTarget(row.issue))}>查看档案</button>}</td>
           </tr>)
         }</tbody></table></div>
-        {winsOnly && !winningRows.length && <p className="hint">当前范围内三套策略均未见奖。</p>}
+        {winsOnly && !winningRows.length && <p className="hint">当前范围内各组均未见奖。</p>}
       </section>
-      {historical && replayIssue && result.rows.some(row => row.issue === replayIssue) &&
+      {historical && replayIssue && (!preferredCost || preferredBudget) && result.rows.some(row => row.issue === replayIssue) &&
         <ReplayInspection key={game + '/' + replayIssue} game={game} issue={replayIssue} play={play} form={form} budget={budget} limit={limit} version={version}
+          preferRetained={params.get('retain') === '1'}
+          setPreferRetained={value => navigate('review', game, filterSearch(search, { retain: value ? 1 : undefined }))}
           close={() => setReplayIssue(undefined)} />}
     </> : <section className="panel">
       <Empty title={historical ? '没有足够的历史开奖样本' : '当前成本档暂无已开奖的留档'} loading={loading} error={error}>
@@ -285,10 +302,13 @@ function OutcomeCell({ game, value }: { game: Game; value?: ComparisonValue }) {
   return <td className={value.wins ? 'award-cell' : undefined}>
     {value.prize == null ? '待公布' : money(value.prize - value.cost)}
     <small>{value.wins ? value.wins + ' 注见奖' : '单注最高 ' + hits}</small>
+    {value.retention?.alternative && <small className="retained-net">保留组合 {value.retention.alternative.prize == null
+      ? '待公布' : money(value.retention.alternative.prize - value.cost)}</small>}
   </td>
 }
 
-function ReplayInspection({ game, issue, play, form, budget, limit, version, close }: {
+function ReplayInspection({ game, issue, play, form, budget, limit, version, preferRetained, setPreferRetained, close }: {
+  preferRetained: boolean; setPreferRetained: (value: boolean) => void
   game: Game; issue: string; play: string; form: Form; budget?: BudgetOption; limit: number; version: string; close: () => void
 }) {
   const [role, setRole] = useState<Role>('primary')
@@ -297,7 +317,11 @@ function ReplayInspection({ game, issue, play, form, budget, limit, version, clo
   if (budget) query.set('cost', String(budget.cost))
   const request = '/api/replay/' + game + '/' + issue + '?' + query
   const replay = useRemote<ReplayDetail>(request, version)
-  const row = replay.data
+  const original = replay.data
+  const alternative = original?.plan.retention?.alternative
+  const settlement = original?.result.retention?.alternative
+  const retained = preferRetained && !!alternative && !!settlement
+  const row = retained && original ? { ...original, plan: alternative, result: settlement } : original
   useEffect(() => {
     anchor.current?.focus({ preventScroll: true })
     anchor.current?.scrollIntoView({ block: 'start' })
@@ -312,13 +336,15 @@ function ReplayInspection({ game, issue, play, form, budget, limit, version, clo
         </select></label>
       </div>
       {row && <div className="archive-draw"><div><small>实际开奖号码</small><Balls game={game} ticket={row.draw} /></div></div>}
+      {original && <TierPanel game={game} tier={original.tier} original={original.plan} retained={retained}
+        onChange={setPreferRetained} result={row?.result} />}
     </div>
     {row ? <>
       <DiagnosisPanel game={game} plan={row.plan} result={row.result} guide={row.guide} />
       <section className="panel full-plan replay-tickets">
         <PanelHeading title="逐注核对" meta={row.plan.name} />
-        {row.plan.structure && <StructureSummary game={game} structure={row.plan.structure} />}
-        <ReviewedTickets key={role} game={game} plan={row.plan} result={row.result} winning={row.draw} />
+        {row.plan.structure && <StructureSummary game={game} structure={row.plan.structure} winning={row.draw} />}
+        <ReviewedTickets key={role + row.plan.version} game={game} plan={row.plan} result={row.result} winning={row.draw} />
       </section>
       <PlanEvidence game={game} plan={row.plan} inputIssue={row.inputIssue} />
     </> : <section className="panel"><Empty title="暂无回放明细" loading={replay.loading} error={replay.error} /></section>}

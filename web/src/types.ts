@@ -49,7 +49,16 @@ export type GameOverview = {
 export type Overview = { now: string; games: GameOverview[] }
 
 export type Candidate = { number: number; rank: number; occurrences: number }
+type Retention<T> = { lowerCount: number; kept: number; alternative?: T }
+export type Tier = {
+  cost: number
+  count: number
+  kept: number
+  zones: TicketStructure['zones']
+  settlement: { prize: number | null; lost: { ticket: Ticket; outcome: Outcome }[] } | null
+}
 export type Plan = {
+  retention?: Retention<Plan>
   play: string
   form: Form
   structure?: TicketStructure
@@ -71,7 +80,7 @@ export type Plan = {
     poolEvidence?: { label: string; picks: { number: number; banker: boolean; source: string }[] }[]
   }
 }
-export type Preview = { issue: Issue; inputIssue: string; plan: Plan; frozen: boolean }
+export type Preview = { tier?: Tier; issue: Issue; inputIssue: string; plan: Plan; frozen: boolean }
 export type ArchiveRow = {
   issue: string
   date: string
@@ -85,6 +94,7 @@ export type Outcome = { main: number; extra: number; grade: string | null; prize
 export type Diagnosis = { number: number | null; stage: string; detail: string }
 export type PrizeGuide = { summary: string; note: string | null; source: string; tiers: { label: string; condition: string }[] }
 export type PlanResult = {
+  retention?: Retention<PlanResult>
   play: string
   form: Form
   role: Role
@@ -101,6 +111,7 @@ export type PlanResult = {
 }
 export type ArchiveOption = BudgetOption & { play: string; form: Form; formLabel: string; zoneLabel?: string }
 export type ArchiveDetail = {
+  tier?: Tier
   archive: {
     capture: {
       issue: Issue
@@ -118,8 +129,11 @@ export type ArchiveDetail = {
   explanations?: { play: string; form: Form; role: Role; cost: number; selectionOrder: string[]; diagnoses: Diagnosis[] | null }[]
   guides?: Record<string, PrizeGuide>
 }
-export type ReplayDetail = { inputIssue: string; draw: Draw; plan: Plan; result: PlanResult; guide: PrizeGuide }
+export type ReplayDetail = { tier?: Tier; inputIssue: string; draw: Draw; plan: Plan; result: PlanResult; guide: PrizeGuide }
 export type ComparisonValue = {
+  retention?: Retention<ComparisonValue>
+  lowerWins?: number
+  positiveWins: number
   role: Role
   version: string
   wins: number
