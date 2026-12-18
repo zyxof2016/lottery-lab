@@ -22,7 +22,7 @@ function changes(game: Game, old: Zone, next: Zone) {
 
 const net = (prize: number | null, cost: number) => prize == null ? '待公布' : money(prize - cost)
 
-// v1 froze the independent plan first. New captures put the cumulative plan first.
+// v1 froze the independent plan first. v2 put the cumulative plan first.
 export function selectAlternative(plan: Plan | undefined, grow: boolean) {
   return !!plan?.retention?.alternative && (plan.retention.independentKept != null) !== grow
 }
@@ -52,12 +52,12 @@ export function TierPanel({ game, tier: base, original, retained, onChange, resu
       </div>}
     </div>
     <div aria-live="polite">
-      <p className={all ? 'tier-complete' : 'tier-warning'}>保留 {kept}/{tier.count} 注（{Math.round(100 * kept / tier.count)}%） · {all ? '新增 ' + extra + ' 注不同组合' : '未完整保留 ' + money(tier.cost) + ' 档'}</p>
+      {original.retention
+        ? <p className={all ? 'tier-complete' : 'tier-warning'}>保留 {kept}/{tier.count} 注（{Math.round(100 * kept / tier.count)}%） · {all ? '新增 ' + extra + ' 注不同组合' : '未完整保留 ' + money(tier.cost) + ' 档'}</p>
+        : <p>各档独立组票。与 {money(tier.cost)} 档有 {kept} 注相同，本档另有 {plan.tickets.length - kept} 注不同组合。</p>}
       {plan.baseCount ? <p>本档需要分票。请分别核对原号码组和另列单式。</p> :
         !tier.lowerSplit && plan.structure.zones.map((z, i) => tier.zones[i] && changes(game, tier.zones[i], z))}
       {!all && progressive && <p>独立对照会更换原注，仅用于比较。</p>}
-      {!all && !progressive && original.role === 'primary' && !other && <p>这份旧档案只冻结了独立组票。</p>}
-      {!all && original.role !== 'primary' && <p>本策略各档独立组票，逐档加码请查看主策略。</p>}
       {lower && result && <>
         <p>中奖 {lower.wins} → {result.wins} 注 · 奖金 {money(lower.prize)} → {money(result.prize)}</p>
         <p>低档净额 {net(lower.prize, tier.cost)} · 本档净额 {net(result.prize, plan.cost)}</p>

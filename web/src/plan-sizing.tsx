@@ -7,7 +7,7 @@ type Zone = {
   label: string; range: number; totalMin: number; totalMax: number
   fixedMin: number; fixedMax: number; defaultFixed: number; defaultPool: number; width: number
 }
-type Sizing = { label: string; kind: TicketStructure['kind']; zones: Zone[]; unitCost: number; maxTickets: number; maxCost: number }
+type Sizing = { label: string; kind: TicketStructure['kind']; zones: Zone[]; unitCost: number; maxTickets: number; maxCost: number; bankerNote?: string }
 type Size = { fixed: string; pool: string }
 
 function combinations(pool: number, width: number) {
@@ -16,9 +16,8 @@ function combinations(pool: number, width: number) {
   return result
 }
 
-function poolRange(kind: Sizing['kind'], zone: Zone, fixed: number) {
-  const repeated = kind === 'group3' && fixed === 2
-  return [Math.max(1, zone.totalMin - fixed), Math.min(zone.totalMax, zone.range + Number(repeated)) - fixed]
+function poolRange(zone: Zone, fixed: number) {
+  return [Math.max(1, zone.totalMin - fixed), Math.min(zone.totalMax, zone.range) - fixed]
 }
 
 function quote(config: Sizing, game: Game, form: Form, edits: Size[]) {
@@ -30,14 +29,11 @@ function quote(config: Sizing, game: Game, form: Form, edits: Size[]) {
     if (!/^\d+$/.test(fixedText) || fixed < zone.fixedMin || fixed > zone.fixedMax) {
       return { error: zone.label + '胆码个数应为 ' + bounds(zone.fixedMin, zone.fixedMax) + '。' }
     }
-    const [min, max] = poolRange(config.kind, zone, fixed)
+    const [min, max] = poolRange(zone, fixed)
     if (!/^\d+$/.test(poolText) || pool < min || pool > max) {
       return { error: zone.label + (fixed ? '拖码' : '号码') + '个数应为 ' + bounds(min, max) + '。' }
     }
-    if (config.kind === 'ordered_dantuo') {
-      const total = fixed + pool
-      count *= fixed === 1 ? total ** 3 - (total - 1) ** 3 : 6 * (total - 1)
-    } else if (config.kind === 'positions' || (config.kind === 'group3' && fixed === 2)) {
+    if (config.kind === 'positions') {
       count *= pool
     } else {
       count *= combinations(pool, zone.width - fixed) * (config.kind === 'group3' ? 2 : 1)
@@ -51,7 +47,7 @@ function quote(config: Sizing, game: Game, form: Form, edits: Size[]) {
     }
   }
   if (count > config.maxTickets) {
-    return { error: '会展开 ' + count.toLocaleString('zh-CN') + ' 注，预计 ' + money(count * config.unitCost) + '，超出单方案 ' + money(config.maxCost) + ' 上限。请减少号码个数。' }
+    return { error: '会展开 ' + count.toLocaleString('zh-CN') + ' 注，预计 ' + money(count * config.unitCost) + '，超出单票 ' + money(config.maxCost) + ' 上限。请减少号码个数。' }
   }
   return { count }
 }
@@ -70,7 +66,8 @@ export function PlanSizing({ game, play, form, generating, sizes, clear, apply }
   const saved = restored && restored.length === options.data?.zones.length &&
     restored.every(size => size.fixed && size.pool) ? restored : undefined
   return <section className="panel plan-sizing" aria-label="自定义号码个数">
-    <PanelHeading title="自定义号码个数" meta={options.data && options.data.label + ' · 成本上限 ' + money(options.data.maxCost)} />
+    <PanelHeading title="自定义号码个数" meta={options.data && options.data.label + ' · 单票上限 ' + money(options.data.maxCost)} />
+    {options.data?.bankerNote && <p className="hint">{options.data.bankerNote}</p>}
     {options.data ? <SizeEditor config={options.data} game={game} form={form} generating={generating} draft={saved ?? draft}
       update={value => { setDraft(value); clear() }} apply={apply} /> :
       <Empty title="暂无可选数量" loading={options.loading} error={options.error} />}
@@ -98,7 +95,7 @@ function SizeEditor({ config, game, form, generating, draft, update, apply }: {
       {config.zones.map((zone, index) => {
         const size = edits[index]
         const fixed = Math.min(Math.max(Number(size.fixed), zone.fixedMin), zone.fixedMax)
-        const [poolMin, poolMax] = poolRange(config.kind, zone, fixed)
+        const [poolMin, poolMax] = poolRange(zone, fixed)
         return <fieldset className="plan-size-zone" key={zone.label}>
           <legend>{zone.label}</legend>
           <div className="plan-size-fields">
@@ -108,7 +105,6 @@ function SizeEditor({ config, game, form, generating, draft, update, apply }: {
               name={zone.label + (zone.fixedMax ? '拖码个数' : '个数')} value={size.pool} min={poolMin} max={poolMax}
               change={value => change(index, 'pool', value)} />
           </div>
-          {config.kind === 'group3' && fixed === 2 && <small>同一个数字重复作胆。</small>}
         </fieldset>
       })}
     </div>
@@ -132,7 +128,7 @@ function SizeField({ label, name, value, min, max, change }: {
   return <label className="plan-size-field">
     {label && <span>{label}</span>}
     <input type="number" inputMode="numeric" min={min} max={max} step={1} value={value}
-      aria-label={name} readOnly={min === max} onChange={event => change(event.target.value)} />
+      aria-label={name} readOnly={min === max && value === String(min)} onChange={event => change(event.target.value)} />
     <small>{bounds(min, max)}</small>
   </label>
 }

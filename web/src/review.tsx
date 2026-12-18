@@ -88,6 +88,9 @@ export function ArchivesPage({ game, overview, version, issue, search, navigate,
     .map(item => item.form === 'single' ? singleForm : { id: item.form, label: item.formLabel })
   const budgets = options.filter(item => item.play === play && item.form === form)
   const budget = budgets.find(item => item.cost === plan?.cost)
+  const currentForm = formOptions(overview, play).find(item => item.id === form)
+  const replayBudgets = useRemote<BudgetOption[]>(detail?.draw && form !== 'single' && currentForm && !currentForm.recommendationBlock
+    ? '/api/archives/budgets?' + new URLSearchParams({ game, play, form }) : null)
   const [exporting, setExporting] = useState(false)
 
   function change(changes: Record<string, string | number | undefined>) {
@@ -163,10 +166,10 @@ export function ArchivesPage({ game, overview, version, issue, search, navigate,
             <button type="button" className="secondary" disabled={record.loading} onClick={() => onPurchase({
               plan, issue: capture.issue, playLabel: archivedPlays && archivedPlays.length > 1 ? archivedPlays.find(item => item.id === play)?.label : undefined,
             })}>记为已购</button>
-            {detail.draw && detail.tier && plan.role === 'primary' && !original.retention && !plan.presetLabel &&
+            {detail.draw && replayBudgets.data?.some(item => item.cost === plan.cost) &&
               <button type="button" className="text-button" disabled={record.loading} onClick={() => navigate('review', game,
                 '?' + new URLSearchParams({ play, form, cost: String(plan.cost), historical: 'true', limit: '50',
-                  issue: capture.issue.issue, retain: '1' }))}>按新规则回放本期</button>}
+                  issue: capture.issue.issue }))}>按当前策略回放本期</button>}
           </div>
           <div className="hint hash"><LockKeyhole size={14} />档案摘要 <code>{detail.archive.digest}</code></div>
         </section>
@@ -211,10 +214,11 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
   const form = forms.find(item => item.id === preferredForm)?.id || 'single'
   const filters = new URLSearchParams({ game, play, form })
   const loadingScope = !overview
-  const archivedBudgets = !historical && game === 'kl8'
-  const budgets = useRemote<BudgetOption[]>(form !== 'single' ? '/api/archives/budgets?' + filters + (archivedBudgets ? '&archived=true' : '') : null, archivedBudgets ? version : undefined)
+  const archivedBudgets = !historical
+  const blocked = forms.find(item => item.id === form)?.recommendationBlock
+  const budgets = useRemote<BudgetOption[]>(form !== 'single' && !(historical && blocked) ? '/api/archives/budgets?' + filters + (archivedBudgets ? '&archived=true' : '') : null, archivedBudgets ? version : undefined)
   const preferredBudget = budgets.data?.find(item => item.cost === preferredCost)
-  const budget = preferredBudget ?? budgets.data?.find(item => item.isDefault)
+  const budget = preferredBudget ?? budgets.data?.find(item => item.isDefault) ?? budgets.data?.[0]
   const query = new URLSearchParams(filters)
   query.set('historical', String(historical))
   query.set('limit', String(limit))
@@ -240,12 +244,13 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
         <button type="button" aria-pressed={historical} className={historical ? 'active' : ''} onClick={() => change({ historical: 'true' })}>历史回放</button>
       </div></div>
       <PlaySelect game={game} options={overview?.plays} value={play} onChange={value => change({ play: value, cost: undefined })} />
-      <FormSelect forms={forms} value={form} onChange={value => change({ form: value, cost: undefined })} />
+      <FormSelect recommendations={historical} forms={forms} value={form} onChange={value => change({ form: value, cost: undefined })} />
       {budget && budgets.data && <BudgetSelect budgets={budgets.data} budget={budget} onChange={cost => change({ cost })} />}
       <label><span>期次范围</span><select aria-label="期次范围" value={limit} onChange={event => change({ limit: event.target.value })}>{limits.map(n => <option value={n} key={n}>最近 {n} 期</option>)}</select></label>
     </div>
-    {form !== 'single' && preferredCost != null && budget && !preferredBudget && <p className="hint">当前复盘范围没有 {money(preferredCost)} 成本档，已显示默认档。</p>}
-    {result && result.rows.length > 0 ? <>
+    {form !== 'single' && preferredCost != null && budget && !preferredBudget && <p className="hint">当前复盘范围没有 {money(preferredCost)} 成本档，已显示可用档。</p>}
+    {historical && blocked ? <section className="panel"><Empty title="该玩法不提供胆拖回放">{blocked} 已冻结的方案可在「留档实绩」中查看。</Empty></section> :
+    result && result.rows.length > 0 ? <>
       {historical && replayIssue && !result.rows.some(row => row.issue === replayIssue) &&
         <p className="hint">第 {replayIssue} 期不在可回放范围内，请查看冻结档案。</p>}
       <TierReview comparison={result} showPositive={game === 'kl8' && Number(play.slice(4)) >= 7} />
@@ -265,7 +270,7 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
             {!historical && metric.pairedInterval && <div><dt>近似 95% 区间</dt><dd>{money(metric.pairedInterval[0])} 至 {money(metric.pairedInterval[1])}</dd></div>}
           </dl><details className="version-note"><summary>查看策略版本</summary><small>{metric.version}</small></details>
         </article>)}</div> : <div className="hint"><Info size={16} />{result.mixedVersions ? '存在多个策略版本，请按下方逐期查看。' : '暂时没有三个方案的奖额均已公布的期次。'}</div>}
-        <div className="hint"><Info size={16} /><span>{historical ? '每期只使用该期之前的开奖数据生成方案。此处及下方逐期表展示固定一组随机票。' : '这里只统计开奖前实际冻结的票组。'} {form === 'single' ? '每组票采用相同注数。' : '各组成本相同。逐档加码可能调整规格或分票，按实际注数计算。'} {game === 'kl8' && Number(play.slice(4)) >= 7 && '见奖率含零命奖，号码池命中可在逐期明细查看。'}</span></div>
+        <div className="hint"><Info size={16} /><span>{historical ? '每期只使用该期之前的开奖数据生成方案。此处及下方逐期表展示固定一组随机票。' : '这里只统计开奖前实际冻结的票组。'} {form === 'single' ? '每组票采用相同注数。' : '各组按完整展开注数计算成本，同期成本相同。'} {game === 'kl8' && Number(play.slice(4)) >= 7 && '见奖率含零命奖，号码池命中可在逐期明细查看。'}</span></div>
       </section>
       <section className="panel data-panel">
         <PanelHeading title="逐期对照" meta={'任一策略见奖 ' + winningRows.length + ' / ' + result.rows.length + ' 期'}
@@ -284,14 +289,12 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
       </section>
       {historical && replayIssue && (!preferredCost || preferredBudget) && result.rows.some(row => row.issue === replayIssue) &&
         <ReplayInspection key={game + '/' + replayIssue} game={game} issue={replayIssue} play={play} form={form} budget={budget} limit={limit} version={version}
-          preferRetained={params.get('retain') !== '0'}
-          setPreferRetained={value => navigate('review', game, filterSearch(search, { retain: value ? undefined : 0 }))}
           close={() => setReplayIssue(undefined)} />}
     </> : <section className="panel">
       <Empty title={historical ? '没有足够的历史开奖样本' : '当前成本档暂无已开奖的留档'} loading={loading} error={error}>
         {historical ? '至少需要 11 期官方数据，前 10 期用于预热。' : '本档在开奖前冻结后，开奖数据同步时会自动结算。可先查看同成本的历史回放。'}
       </Empty>
-      {!historical && !loading && !error && <div className="panel-tail centered"><button type="button" className="secondary" onClick={() => change({ historical: 'true' })}>查看历史回放</button></div>}
+      {!historical && !blocked && !loading && !error && <div className="panel-tail centered"><button type="button" className="secondary" onClick={() => change({ historical: 'true' })}>查看历史回放</button></div>}
     </section>}
   </>
 }
@@ -308,8 +311,7 @@ function OutcomeCell({ game, value }: { game: Game; value?: ComparisonValue }) {
   </td>
 }
 
-function ReplayInspection({ game, issue, play, form, budget, limit, version, preferRetained, setPreferRetained, close }: {
-  preferRetained: boolean; setPreferRetained: (value: boolean) => void
+function ReplayInspection({ game, issue, play, form, budget, limit, version, close }: {
   game: Game; issue: string; play: string; form: Form; budget?: BudgetOption; limit: number; version: string; close: () => void
 }) {
   const [role, setRole] = useState<Role>('primary')
@@ -318,11 +320,7 @@ function ReplayInspection({ game, issue, play, form, budget, limit, version, pre
   if (budget) query.set('cost', String(budget.cost))
   const request = '/api/replay/' + game + '/' + issue + '?' + query
   const replay = useRemote<ReplayDetail>(request, version)
-  const original = replay.data
-  const alternative = original?.plan.retention?.alternative
-  const settlement = original?.result.retention?.alternative
-  const alternate = selectAlternative(original?.plan, preferRetained)
-  const row = alternate && original && alternative && settlement ? { ...original, plan: alternative, result: settlement } : original
+  const row = replay.data
   useEffect(() => {
     anchor.current?.focus({ preventScroll: true })
     anchor.current?.scrollIntoView({ block: 'start' })
@@ -337,8 +335,7 @@ function ReplayInspection({ game, issue, play, form, budget, limit, version, pre
         </select></label>
       </div>
       {row && <div className="archive-draw"><div><small>实际开奖号码</small><Balls game={game} ticket={row.draw} /></div></div>}
-      {original && <TierPanel game={game} tier={original.tier} original={original.plan} retained={preferRetained}
-        onChange={setPreferRetained} result={row?.result} />}
+      {row && <TierPanel game={game} tier={row.tier} original={row.plan} retained result={row.result} />}
     </div>
     {row ? <>
       <DiagnosisPanel game={game} plan={row.plan} result={row.result} guide={row.guide} />

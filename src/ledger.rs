@@ -1,10 +1,7 @@
 use crate::{
     domain::{Form, Game, Money, StructureKind, Ticket},
     games::{
-        forms::{
-            MAX_RECOMMENDED_TICKETS,
-            manual::{self, EntryNumbers, EntrySchema},
-        },
+        forms::manual::{self, EntryNumbers, EntrySchema},
         kl8::PICK7_LARGE_PRESET_TICKETS,
         settle_ticket,
     },
@@ -14,6 +11,8 @@ use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
 const WINNING_PAGE_SIZE: usize = 12;
+// Older saved tickets can exceed the current recommendation cost cap.
+const MAX_SAVED_TICKETS: usize = 512;
 
 #[derive(Deserialize)]
 pub struct Purchase {
@@ -101,7 +100,7 @@ impl Purchase {
                     && self.form == Form::Dantuo
                     && tickets.len() == PICK7_LARGE_PRESET_TICKETS;
                 ensure!(
-                    large_preset || (1..=MAX_RECOMMENDED_TICKETS).contains(&tickets.len()),
+                    large_preset || (1..=MAX_SAVED_TICKETS).contains(&tickets.len()),
                     "请选择实际购买的号码。"
                 );
                 let single = manual::schema(game, play, Form::Single)?;

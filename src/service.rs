@@ -250,7 +250,13 @@ impl Lab {
                     .map(|(id, label)| {
                         let forms = games::forms::options(game, &id)
                             .into_iter()
-                            .map(|(id, label)| FormOption { id, label })
+                            .map(|(form, label)| FormOption {
+                                id: form,
+                                label,
+                                recommendation_block: games::forms::recommendation_block(
+                                    game, &id, form,
+                                ),
+                            })
                             .collect();
                         PlayOption { id, label, forms }
                     })
@@ -274,6 +280,9 @@ impl Lab {
         role: Role,
         sizing: PreviewSizing<'_>,
     ) -> anyhow::Result<Option<Preview>> {
+        if let Some(reason) = games::forms::recommendation_block(game, play, form) {
+            anyhow::bail!(reason);
+        }
         let history = self.history(game, PLAN_HISTORY)?;
         let Some(latest) = history.last() else {
             return Ok(None);
@@ -292,6 +301,8 @@ impl Lab {
                 plan.play == play
                     && plan.form == form
                     && plan.role == role
+                    && (form == Form::Single
+                        || plan.version.ends_with(games::forms::STRUCTURED_VERSION))
                     && cost.map_or(!plan.extra_budget, |cost| cost == plan.cost)
             }) {
                 let mut plans = capture.plans;
@@ -316,7 +327,7 @@ impl Lab {
             sample: 0,
             history: &history,
         };
-        let mut plan = match sizing {
+        let plan = match sizing {
             PreviewSizing::Custom(selection) => {
                 games::forms::generate_sized(&request, selection, games::forms::SizingMode::Custom)
             }
@@ -333,8 +344,7 @@ impl Lab {
         let tier = if matches!(sizing, PreviewSizing::Custom(_)) {
             None
         } else {
-            let previous = retention::previous(game, play, form, plan.cost)?;
-            with_lower(&request, &previous, &mut plan)?
+            retention::previous(&request, &plan)?
                 .and_then(|low| retention::compare(&low, &plan, None))
         };
         Ok(Some(Preview {
@@ -393,13 +403,7 @@ impl Lab {
                     };
                     let budget = budget.resolve(&request)?;
                     for role in Role::ALL {
-                        let mut plan = budget.generate(&Request { role, ..request })?;
-                        if role == Role::Primary
-                            && let Some(low) = retention::adjacent(&plans, &plan)
-                        {
-                            retention::attach(&request, low, &mut plan)?;
-                        }
-                        plans.push(plan);
+                        plans.push(budget.generate(&Request { role, ..request })?);
                     }
                 }
             }
@@ -491,7 +495,6 @@ impl Lab {
         let historical = matches!(&scope, ReviewScope::Historical(_));
         match scope {
             ReviewScope::Historical(budget) => {
-                let previous = retention::previous(game, play, budget.form, budget.option.cost)?;
                 let history = self.history(game, limit + PLAN_HISTORY)?;
                 let first = history.len().saturating_sub(limit).max(MIN_REPLAY_HISTORY);
                 for index in first..history.len() {
@@ -502,18 +505,8 @@ impl Lab {
                     let budget = budget.resolve(&request)?;
                     let resolve = |role| {
                         let request = Request { role, ..request };
-                        let mut plan = budget.generate(&request)?;
-                        let lower = if role == Role::Primary {
-                            with_lower(&request, &previous, &mut plan)?
-                        } else {
-                            None
-                        };
-                        Ok::<_, anyhow::Error>(games::settle_with_lower(
-                            game,
-                            &plan,
-                            draw,
-                            lower.as_ref(),
-                        ))
+                        let plan = budget.generate(&request)?;
+                        Ok::<_, anyhow::Error>(games::settle(game, &plan, draw))
                     };
                     let results = [
                         resolve(Role::Primary)?,
@@ -592,10 +585,9 @@ impl Lab {
             .map(|row| row.draw)
             .collect();
         let request = replay_request(play, role, &draw.draw, &history);
-        let previous = retention::previous(game, play, budget.form, budget.option.cost)?;
-        let mut plan = budget.resolve(&request)?.generate(&request)?;
-        let lower = with_lower(&request, &previous, &mut plan)?;
-        let result = games::settle_with_lower(game, &plan, &draw.draw, lower.as_ref());
+        let plan = budget.resolve(&request)?.generate(&request)?;
+        let lower = retention::previous(&request, &plan)?;
+        let result = games::settle(game, &plan, &draw.draw);
         let tier = lower.and_then(|low| {
             let settled = games::settle(game, &low, &draw.draw);
             retention::compare(&low, &plan, Some(&settled))
@@ -626,26 +618,6 @@ fn replay_request<'a>(
         sample: 0,
         history,
     }
-}
-
-fn with_lower(
-    request: &Request<'_>,
-    previous: &[Budget],
-    plan: &mut Plan,
-) -> anyhow::Result<Option<Plan>> {
-    // Reconstruct the same ascending ladder used at freeze time, including split tiers.
-    let mut lower = None;
-    for budget in previous {
-        let mut current = budget.resolve(request)?.generate(request)?;
-        if let Some(low) = &lower {
-            retention::attach(request, low, &mut current)?;
-        }
-        lower = Some(current);
-    }
-    if let Some(low) = &lower {
-        retention::attach(request, low, plan)?;
-    }
-    Ok(lower)
 }
 
 pub enum ReviewScope {
@@ -692,8 +664,11 @@ struct PlayOption {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct FormOption {
     id: Form,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recommendation_block: Option<&'static str>,
     label: &'static str,
 }
 
@@ -950,16 +925,122 @@ mod tests {
     }
 
     #[test]
-    fn frozen_retention_survives_settlement_and_uses_the_same_previous_budget() -> anyhow::Result<()>
-    {
+    fn preview_freeze_and_replay_use_the_same_unsplit_banker_ticket() -> anyhow::Result<()> {
         let lab = lab_fixture()?;
         let game = Game::Kl8;
+        let history = (0..10)
+            .map(|index| Draw {
+                game,
+                issue: game.issue_for(2026, 324 + index),
+                date: NaiveDate::from_ymd_opt(2026, 12, 4 + index).unwrap(),
+                main: (1..=20).collect(),
+                extra: vec![],
+                special: None,
+                prizes: BTreeMap::new(),
+                source: "fixture".into(),
+                pool: None,
+            })
+            .collect::<Vec<_>>();
+        let next = lab.calendar.next(history.last().unwrap()).unwrap();
+        lab.store()?.ingest(&history, next.freeze_at)?;
+        let budget = budgets::list(game, "pick10", Form::Dantuo)?.pop().unwrap();
+        let preview = || {
+            lab.preview(
+                game,
+                "pick10",
+                Form::Dantuo,
+                ARCHIVE_TICKETS,
+                Role::Primary,
+                PreviewSizing::Budget(&budget),
+            )
+        };
+        let live = preview()?.unwrap();
+        assert!(!live.frozen);
+        assert!(live.tier.is_some());
+        assert!(live.plan.base_count.is_none() && live.plan.retention.is_none());
+        let request = Request {
+            game,
+            issue: &next.issue,
+            play: "pick10",
+            count: ARCHIVE_TICKETS,
+            role: Role::Primary,
+            sample: 0,
+            history: &history,
+        };
+        let expected = serde_json::to_value(budget.resolve(&request)?.generate(&request)?)?;
+        assert_eq!(serde_json::to_value(&live.plan)?, expected);
+        lab.freeze_game(game, || next.freeze_at)?;
+        let frozen = preview()?.unwrap();
+        assert!(frozen.frozen);
+        assert_eq!(serde_json::to_value(&frozen.plan)?, expected);
+        assert_eq!(
+            serde_json::to_value(live.tier)?,
+            serde_json::to_value(frozen.tier)?
+        );
+        let capture = lab
+            .store()?
+            .archive(game, &next.issue)?
+            .unwrap()
+            .archive
+            .capture;
+        assert!(capture.plans.iter().all(|p| p.base_count.is_none()
+            && p.retention.is_none()
+            && !(p.play == "pick2" && p.form.is_dantuo())));
+
+        let mut main = frozen.plan.tickets[0].main.clone();
+        for n in 1..=80 {
+            if main.len() == 20 {
+                break;
+            }
+            if !main.contains(&n) {
+                main.push(n);
+            }
+        }
+        main.sort_unstable();
+        let mut draw = Draw {
+            issue: next.issue.clone(),
+            date: next.date,
+            main,
+            ..history[0].clone()
+        };
+        lab.store()?
+            .ingest(std::slice::from_ref(&draw), next.draw_at)?;
+        let scope = || ReviewScope::Archived {
+            form: Form::Dantuo,
+            cost: Some(budget.option.cost),
+        };
+        let pending = lab.compare(game, "pick10", scope(), 10)?;
+        assert!(pending.rows[0].results[0].prize.is_none());
+        draw.prizes = (0..=10).map(|hits| (format!("x10z{hits}"), 300)).collect();
+        lab.store()?.ingest(&[draw], next.draw_at)?;
+        let updated = lab.compare(game, "pick10", scope(), 10)?;
+        let original = &updated.rows[0].results[0];
+        assert!(original.wins > 0);
+        assert_eq!(original.prize, Some(original.wins as u64 * 300));
+        assert!(original.retention.is_none());
+        let replay = lab
+            .replay(game, &next.issue, "pick10", &budget, Role::Primary, 10)?
+            .unwrap();
+        assert_eq!(serde_json::to_value(replay.plan)?, expected);
+        assert_eq!(replay.result.prize, original.prize);
+        let historical = lab.compare(game, "pick10", ReviewScope::Historical(budget), 10)?;
+        assert_eq!(historical.rows[0].results[0].prize, original.prize);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_split_archives_still_settle_but_do_not_replace_new_recommendations()
+    -> anyhow::Result<()> {
+        let lab = lab_fixture()?;
+        let game = Game::Ssq;
+        let play = "standard";
+        let form = Form::MultipleBack;
         let prior = Draw {
             game,
-            issue: "2026333".into(),
-            date: "2026-12-13".parse()?,
-            main: (1..=20).collect(),
-            extra: vec![],
+            issue: "2026137".into(),
+            date: "2026-11-29".parse()?,
+            main: (1..=6).collect(),
+            extra: vec![1],
             special: None,
             prizes: BTreeMap::new(),
             source: "fixture".into(),
@@ -968,105 +1049,67 @@ mod tests {
         let next = lab.calendar.next(&prior).unwrap();
         lab.store()?
             .ingest(std::slice::from_ref(&prior), next.freeze_at)?;
+        let budget = budgets::list(game, play, form)?
+            .into_iter()
+            .find(|b| b.option.ticket_count == 3)
+            .unwrap();
         let preview = || {
             lab.preview(
                 game,
-                "pick10",
-                Form::Dantuo,
+                play,
+                form,
                 ARCHIVE_TICKETS,
                 Role::Primary,
-                PreviewSizing::Default,
+                PreviewSizing::Budget(&budget),
             )
         };
-        let live = preview()?.unwrap();
-        assert!(!live.frozen);
-        assert!(live.tier.is_some());
-        lab.freeze_game(game, || next.freeze_at)?;
-        let frozen = preview()?.unwrap();
-        assert!(frozen.frozen);
-        assert_eq!(
-            serde_json::to_value(live.plan)?,
-            serde_json::to_value(&frozen.plan)?
-        );
-        assert_eq!(
-            serde_json::to_value(live.tier)?,
-            serde_json::to_value(frozen.tier)?
-        );
-        let alt = frozen.plan.retention.unwrap().alternative.unwrap();
-        let top = budgets::list(game, "pick10", Form::Dantuo)?.pop().unwrap();
-        let split = lab
-            .preview(
-                game,
-                "pick10",
-                Form::Dantuo,
-                ARCHIVE_TICKETS,
-                Role::Primary,
-                PreviewSizing::Budget(&top),
-            )?
-            .unwrap();
-        assert!(split.frozen);
-        assert_eq!(split.plan.base_count, Some(8));
-        assert!(split.plan.tickets.starts_with(&frozen.plan.tickets));
-        let mut draw = Draw {
+        let independent = preview()?.unwrap().plan;
+        let mut split = independent.clone();
+        split.version = "legacy-grow-v2".into();
+        let blues = &mut split.structure.as_mut().unwrap().zones[1].pool;
+        let other = (1..=16).find(|n| !blues.contains(n)).unwrap();
+        blues.truncate(2);
+        blues[0] = other;
+        blues.sort_unstable();
+        for (ticket, &blue) in split.tickets.iter_mut().zip(blues.iter()) {
+            ticket.extra[0] = blue;
+        }
+        split.base_count = Some(2);
+        split.retention = Some(crate::domain::Retention {
+            lower_count: 2,
+            kept: 2,
+            independent_kept: Some(1),
+            alternative: Some(Box::new(independent.clone())),
+        });
+        let draw = Draw {
             issue: next.issue.clone(),
             date: next.date,
-            main: vec![
-                4, 5, 6, 7, 12, 17, 29, 33, 37, 38, 41, 44, 61, 64, 65, 71, 74, 75, 76, 77,
-            ],
-            ..prior
+            main: split.tickets[2].main.clone(),
+            extra: split.tickets[2].extra.clone(),
+            ..prior.clone()
         };
-        lab.store()?
-            .ingest(std::slice::from_ref(&draw), next.draw_at)?;
-        let scope = || ReviewScope::Archived {
-            form: Form::Dantuo,
-            cost: Some(1600),
+        let capture = Capture {
+            issue: next.clone(),
+            frozen_at: next.freeze_at,
+            input_issue: prior.issue,
+            input_digest: "fixture".into(),
+            input_revisions: BTreeMap::new(),
+            rule_version: game.version(&next.issue).into(),
+            plans: vec![split],
         };
-        let pending = lab.compare(game, "pick10", scope(), 10)?;
-        let original = &pending.rows[0].results[0];
-        assert_eq!(original.lower_wins, Some(3));
-        assert!(original.prize.is_none());
+        assert!(lab.store()?.freeze(capture, next.freeze_at)?);
+        let fresh = preview()?.unwrap();
+        assert!(!fresh.frozen);
         assert_eq!(
-            original
-                .retention
-                .as_ref()
-                .unwrap()
-                .alternative
-                .as_ref()
-                .unwrap()
-                .prize,
-            Some(0)
+            serde_json::to_value(fresh.plan)?,
+            serde_json::to_value(independent)?
         );
-        draw.prizes.insert("x10z5".into(), 300);
         lab.store()?.ingest(&[draw], next.draw_at)?;
-        let updated = lab.compare(game, "pick10", scope(), 10)?;
-        let original = &updated.rows[0].results[0];
-        assert_eq!(original.prize, Some(1200));
-        assert_eq!(original.lower_prize, Some(900));
-        let independent = original
-            .retention
-            .as_ref()
-            .unwrap()
-            .alternative
-            .as_ref()
-            .unwrap();
-        assert_eq!(independent.prize, Some(0));
-        assert_eq!(independent.version, alt.version);
-        assert_eq!(updated.rows[0].results.len(), 3);
-        let split_result = lab.compare(
-            game,
-            "pick10",
-            ReviewScope::Archived {
-                form: Form::Dantuo,
-                cost: Some(3200),
-            },
-            10,
-        )?;
-        let top = &split_result.rows[0].results[0];
-        assert_eq!(
-            (top.lower_wins, top.lower_prize),
-            (Some(original.wins), original.prize)
-        );
-        assert!(top.wins >= original.wins);
+        let archived = lab.store()?.archive(game, &next.issue)?.unwrap();
+        assert_eq!(archived.archive.capture.plans[0].base_count, Some(2));
+        let result = &archived.results[0];
+        assert_eq!(result.outcomes[2].grade.as_deref(), Some("一等奖"));
+        assert!(result.retention.as_ref().unwrap().alternative.is_some());
         Ok(())
     }
 
@@ -1126,7 +1169,7 @@ mod tests {
         assert!(dantuo.frozen);
         assert_eq!(dantuo.plan.tickets.len(), 8);
         assert!(dantuo.plan.structure.is_some());
-        assert!(dantuo.plan.version.ends_with("-adaptive-v1-grow-v2"));
+        assert!(dantuo.plan.version.ends_with("-adaptive-pool-v2"));
         let sizing =
             games::forms::sizing::prepare(game, game.default_play(), Form::DantuoBoth, "3:5,0:2")?;
         let custom = lab
@@ -1144,16 +1187,16 @@ mod tests {
         assert_eq!(custom.plan.tickets.len(), 20);
         assert_eq!(custom.plan.cost, 4000);
         let snapshot = lab.store()?.archive(game, &next.issue)?.unwrap();
-        let under_fifty: Vec<_> = snapshot
+        let expanded: Vec<_> = snapshot
             .archive
             .capture
             .plans
             .iter()
-            .filter(|plan| plan.form == Form::MultipleBoth && plan.budget_limits.contains(&5000))
+            .filter(|plan| plan.form == Form::MultipleBoth && plan.cost == 4200)
             .collect();
-        assert_eq!(under_fifty.len(), Role::ALL.len());
+        assert_eq!(expanded.len(), Role::ALL.len());
         assert!(
-            under_fifty
+            expanded
                 .iter()
                 .all(|plan| plan.cost == 4200 && plan.tickets.len() == 21)
         );

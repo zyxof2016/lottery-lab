@@ -1,6 +1,6 @@
 use super::Selection;
 use crate::{
-    domain::{Game, Plan, StructureKind},
+    domain::{Game, Plan},
     games::{
         Request,
         forms::{Field, ZoneSpec, fc3d_pool, ssq_pool},
@@ -27,7 +27,7 @@ pub(super) fn choose<'a>(
             shape
                 .specs
                 .iter()
-                .map(|spec| gap(plan, spec, shape.kind))
+                .map(|spec| gap(plan, spec))
                 .filter(|&value| value >= MIN_GAP)
                 .sum()
         } else {
@@ -39,7 +39,7 @@ pub(super) fn choose<'a>(
     };
     let selection = shapes.iter().min_by_key(|shape| score(shape))?;
     let mut reasons = vec![format!(
-        "自动胆拖按同成本的合法规格比较，选择 {count} 个胆码。各独立方案使用同样的号码个数。",
+        "自动胆拖比较展开注数相同的可选规格，本期选择 {count} 个胆码。各策略使用同样的号码个数。",
         count = selection.specs.iter().map(|spec| spec.fixed).sum::<usize>()
     )];
     for (index, spec) in selection
@@ -54,9 +54,9 @@ pub(super) fn choose<'a>(
         let pool = spec.total - spec.fixed;
         let label = spec.label;
         let fixed = spec.fixed;
-        let margin = gap(plan, spec, selection.kind);
+        let margin = gap(plan, spec);
         let reason = if first == last {
-            format!("{label}在此成本下可用 {fixed} 个胆码，本期配 {pool} 个拖码。")
+            format!("{label}选 {fixed} 胆 {pool} 拖。")
         } else if history_count < MIN_HISTORY {
             format!(
                 "{label}样本少于 {MIN_HISTORY} 期，本期选 {fixed} 胆 {pool} 拖。同等信号时优先少胆。"
@@ -92,8 +92,6 @@ pub(super) fn choose_scored<'a>(
                 };
                 if spec.fixed == 0 {
                     format!("{} {pool} 个", spec.label)
-                } else if distinct_bankers(spec, shape.kind) < spec.fixed {
-                    format!("1 个重号胆码 {pool} 拖")
                 } else {
                     format!("{zone}{} 胆 {pool} 拖", spec.fixed)
                 }
@@ -131,17 +129,17 @@ pub(super) fn choose_scored<'a>(
     };
     let mut reasons = vec![if dantuo {
         format!(
-            "自动胆拖按同成本的合法规格比较，本期选 {}。各独立方案使用同样的号码个数。",
+            "自动胆拖比较展开注数相同的可选规格，本期选 {}。各策略使用同样的号码个数。",
             describe(selection)
         )
     } else {
         format!(
-            "同成本下比较号码个数在各位置的分配，本期为{}。各独立方案使用同样的分配。",
+            "比较号码个数在各位置的分配，本期为{}。各策略使用同样的分配。",
             describe(selection)
         )
     }];
     reasons.push(if shapes.len() == 1 {
-        "此成本下只有这一种合法规格。".into()
+        "该预设只有这一种可选规格。".into()
     } else if !compared {
         format!(
             "样本少于 {MIN_HISTORY} 期，不比较总分，{}。",
@@ -171,25 +169,16 @@ pub(super) fn choose_scored<'a>(
     Some(Decision { selection, reasons })
 }
 
-fn gap(plan: &Plan, spec: &ZoneSpec, kind: StructureKind) -> usize {
+fn gap(plan: &Plan, spec: &ZoneSpec) -> usize {
     if spec.fixed == 0 {
         return 0;
     }
-    let boundary = distinct_bankers(spec, kind);
-    let scores = rank(plan, spec, kind);
+    let boundary = spec.fixed;
+    let scores = rank(plan, spec);
     scores[boundary - 1].1 - scores[boundary].1
 }
 
-pub(in crate::games::forms) fn distinct_bankers(spec: &ZoneSpec, kind: StructureKind) -> usize {
-    spec.fixed - usize::from(kind == StructureKind::Group3 && spec.fixed == 2)
-}
-
-pub(in crate::games::forms) fn rank(
-    plan: &Plan,
-    spec: &ZoneSpec,
-    kind: StructureKind,
-) -> Vec<(u8, usize)> {
-    let minimum = 1 + usize::from(kind == StructureKind::Group3 && spec.fixed == 2);
+pub(in crate::games::forms) fn rank(plan: &Plan, spec: &ZoneSpec) -> Vec<(u8, usize)> {
     let mut ranks: Vec<_> = (spec.min..=spec.max)
         .map(|number| {
             let mut first = plan.tickets.len();
@@ -200,7 +189,7 @@ pub(in crate::games::forms) fn rank(
                     Field::Extra => ticket.extra.as_slice(),
                     Field::Position(index) => &ticket.main[index..=index],
                 };
-                if values.iter().filter(|&&value| value == number).count() >= minimum {
+                if values.contains(&number) {
                     first = first.min(index);
                     count += 1;
                 }

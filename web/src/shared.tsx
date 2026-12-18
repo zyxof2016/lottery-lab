@@ -222,18 +222,23 @@ export function PlaySelect({ game, options, value, onChange }: {
   </select></label>
 }
 
-export function FormSelect({ forms, value, onChange }: { forms: FormOption[]; value: Form; onChange: (value: Form) => void }) {
+export function FormSelect({ forms, value, onChange, recommendations = false }: {
+  forms: FormOption[]; value: Form; onChange: (value: Form) => void; recommendations?: boolean
+}) {
   if (forms.length < 2) return null
   return <label><span>票型</span><select aria-label="票型" value={value} onChange={event => onChange(event.target.value as Form)}>
-    {forms.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+    {forms.map(item => <option key={item.id} value={item.id} disabled={recommendations && !!item.recommendationBlock}>
+      {item.label}{recommendations && item.recommendationBlock ? '（不推荐）' : ''}
+    </option>)}
   </select></label>
 }
 
-export function BudgetSelect({ budgets, budget, onChange }: {
-  budgets: BudgetOption[]; budget: BudgetOption; onChange: (cost: number) => void
+export function BudgetSelect({ budgets, budget, onChange, byCount = false }: {
+  budgets: BudgetOption[]; budget: BudgetOption; onChange: (cost: number) => void; byCount?: boolean
 }) {
-  return <label className="cost-filter"><span>每期成本</span><select aria-label="每期成本" value={budget.cost} onChange={event => onChange(Number(event.target.value))}>
-    {budgets.map(item => <option key={item.cost} value={item.cost}>{money(item.cost)} · {item.ticketCount} 注{item.isDefault ? '（默认）' : ''}{item.presetLabel ? ' · ' + item.presetLabel : ''}{item.budgetLimits?.length ? ' · 上限 ' + item.budgetLimits.map(money).join('/') : ''}</option>)}
+  const label = byCount ? '展开注数' : '每期成本'
+  return <label className="cost-filter"><span>{label}</span><select aria-label={label} value={budget.cost} onChange={event => onChange(Number(event.target.value))}>
+    {budgets.map(item => <option key={item.cost} value={item.cost}>{byCount ? item.ticketCount + ' 注 · ' + money(item.cost) : money(item.cost) + ' · ' + item.ticketCount + ' 注'}{item.isDefault ? '（默认）' : ''}{item.presetLabel ? ' · ' + item.presetLabel : ''}{item.budgetLimits?.length ? ' · 上限 ' + item.budgetLimits.map(money).join('/') : ''}</option>)}
   </select></label>
 }
 

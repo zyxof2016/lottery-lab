@@ -4,7 +4,7 @@ import {
   Info, LockKeyhole, Radar, Search, Sparkles, WalletCards,
 } from 'lucide-react'
 import type { PlanPurchase } from './ledger-entry'
-import { selectAlternative, TierPanel } from './tiers'
+import { TierPanel } from './tiers'
 import { PlanSizing } from './plan-sizing'
 import { ExpandedSelection, PlanEvidence, TicketCheck } from './plan-evidence'
 import {
@@ -146,21 +146,22 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
     navigate('plan', game, filterSearch(search, { retain: undefined, ...changes }))
   }
   const forms = formOptions(overview, play)
-  const form = forms.find(item => item.id === preferredForm)?.id || 'single'
-  const custom = form !== 'single' && customMode
-  const budgets = useRemote<BudgetOption[]>(form !== 'single' && !custom ? '/api/archives/budgets?' + new URLSearchParams({ game, play, form }) : null)
+  const selectedForm = forms.find(item => item.id === preferredForm)
+  const form = selectedForm?.id || 'single'
+  const blocked = selectedForm?.recommendationBlock
+  const bankerNotice = forms.find(item => item.recommendationBlock)?.recommendationBlock
+  const custom = !blocked && form !== 'single' && customMode
+  const budgets = useRemote<BudgetOption[]>(!blocked && form !== 'single' && !custom ? '/api/archives/budgets?' + new URLSearchParams({ game, play, form }) : null)
   const budget = budgets.data?.find(option => option.cost === preferredCost) ?? budgets.data?.find(option => option.isDefault)
   const query = new URLSearchParams({ game, play, form, count: String(form === 'single' ? count : 8), role })
   if (custom && selectedSizes) query.set('sizes', selectedSizes)
   if (budget && !budget.isDefault) query.set('cost', String(budget.cost))
   const loadingForms = !overview && (preferredForm !== 'single' || params.has('play'))
   const missingBudget = !custom && form !== 'single' && preferredCost != null && !budget
-  const resource = useRemote<Preview | null>(loadingForms || (custom && !selectedSizes) || missingBudget ? null : '/api/preview?' + query, version)
+  const resource = useRemote<Preview | null>(blocked || loadingForms || (custom && !selectedSizes) || missingBudget ? null : '/api/preview?' + query, version)
   const preview = resource.data
-  const plan = selectAlternative(preview?.plan, true) ? preview?.plan.retention?.alternative : preview?.plan
-  const added = plan && preview?.tier?.addedIndices && plan.retention?.independentKept != null
-    ? preview.tier.addedIndices.map(index => plan.tickets[index])
-    : plan?.form === 'single' && plan.role === 'primary' && count > 4 ? plan.tickets.slice(count - 4) : []
+  const plan = preview?.plan
+  const added = plan?.form === 'single' && plan.role === 'primary' && count > 4 ? plan.tickets.slice(count - 4) : []
   const ticketList = plan && preview && <PlanTicketList key={[preview.issue.issue, plan.version, plan.role, plan.cost, selectedSizes].join('/')} game={game} plan={plan} />
   const playLabel = overview && overview.plays.length > 1
     ? overview.plays.find(option => option.id === plan?.play)?.label
@@ -177,39 +178,43 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
     const lines = scope === 'added'
       ? [title, '仅新增单式 ' + added.length + ' 注 · 不含已保留的原注', ...enumerate(added)]
       : scope === 'structure'
-        ? plan.baseCount ? ['原号码组 ' + plan.baseCount + ' 注', ...zones, '另列单式', ...enumerate(plan.tickets.slice(plan.baseCount))] : zones
+        ? zones
         : [title, plan.tickets.length + ' 注 · 模拟成本 ' + money(plan.cost),
-          ...zones, ...(plan.baseCount ? ['上方号码组对应前 ' + plan.baseCount + ' 注，其余为另列单式。'] : []),
+          ...zones,
           '完整展开清单（每注仅计一次）', ...enumerate(plan.tickets)]
     try {
       await navigator.clipboard.writeText(lines.join('\n'))
-      notice(scope === 'added' ? '已复制相邻两档之间的新增单式。' : scope === 'structure' && !plan.baseCount ? '原号码组已复制。' : '票组已复制。')
+      notice(scope === 'added' ? '已复制相邻两档之间的新增单式。' : scope === 'structure' ? '原号码组已复制。' : '票组已复制。')
     } catch {
       notice('当前浏览器无法写入剪贴板。')
     }
   }
 
   return <>
-    <PageIntro title="推荐方案" description="选择票型和策略，查看号码池和模拟成本。" game={game} navigate={navigate} page="plan" />
+    <PageIntro title="推荐方案" description="复式和胆拖按一张票完整展开，单票上限 1,000 元。" game={game} navigate={navigate} page="plan" />
     <div className="panel control-strip plan-controls">
       <PlaySelect game={game} options={overview?.plays} value={play} onChange={value => {
         const compatible = formOptions(overview, value).some(option => option.id === form)
-        update({ play: value, cost: undefined, form: compatible ? form : undefined,
+        const cost = game === 'dlt' && budget && !budget.isDefault
+          ? budget.ticketCount * (value === 'add' ? 300 : 200) : undefined
+        update({ play: value, cost, form: compatible ? form : undefined,
           custom: compatible && custom ? 1 : undefined, sizes: game === 'dlt' ? selectedSizes : undefined })
       }} />
-      <FormSelect forms={forms} value={form} onChange={value => update({ form: value, cost: undefined, custom: undefined, sizes: undefined })} />
+      <FormSelect recommendations forms={forms} value={form} onChange={value => update({ form: value, cost: undefined, custom: undefined, sizes: undefined })} />
       {form === "single" && <div><span>注数</span><div className="segmented" aria-label="选择注数">{[4, 8, 12].map(n => <button type="button" key={n} onClick={() => update({ count: n })} className={n === count ? 'active' : ''} aria-pressed={n === count}>{n} 注</button>)}</div></div>}
-      {form !== 'single' && <div><span>号码个数</span><div className="segmented" aria-label="号码个数">
+      {!blocked && form !== 'single' && <div><span>号码个数</span><div className="segmented" aria-label="号码个数">
         <button type="button" className={custom ? '' : 'active'} aria-pressed={!custom} onClick={() => update({ custom: undefined, sizes: undefined })}>{form.startsWith('dantuo') ? '自动' : '默认'}</button>
         <button type="button" className={custom ? 'active' : ''} aria-pressed={custom} onClick={() => update({ custom: 1 })}>自定义</button>
       </div></div>}
-      {budget && budgets.data && <BudgetSelect budgets={budgets.data} budget={budget} onChange={cost => update({ cost })} />}
+      {budget && budgets.data && <BudgetSelect byCount budgets={budgets.data} budget={budget} onChange={cost => update({ cost })} />}
       <label><span>策略</span><select value={role} aria-label="策略" onChange={event => update({ role: event.target.value })}>{roles.map(item => <option value={item} key={item}>{roleLabels[item]}</option>)}</select></label>
     </div>
+    {bankerNotice && !blocked && <p className="hint"><Info size={16} />{bankerNotice}</p>}
     {budget && preferredCost != null && budget.cost !== preferredCost && <p className="hint">该成本档已不可用，已显示默认档。</p>}
     {custom && <PlanSizing key={(game === 'dlt' ? game : play) + '/' + form} game={game} play={play} form={form} generating={resource.loading}
       sizes={selectedSizes} clear={() => { if (selectedSizes) update({ sizes: undefined }) }} apply={sizes => update({ sizes })} />}
-    {plan && preview ? <div className="detail-grid">
+    {blocked ? <section className="panel"><Empty title="该玩法不提供胆拖推荐">{blocked} 可手动选择其他票型。</Empty></section> :
+    plan && preview ? <div className="detail-grid">
       <section className="panel full-plan">
         <PanelHeading title={plan.name} meta={['第 ' + preview.issue.issue + ' 期', dateLabel(preview.issue.date) + ' ' + timeLabel(preview.issue.drawAt), playLabel, plan.presetLabel, custom && '自定义个数'].filter(Boolean).join(' · ')} action={<Status type={preview.frozen ? 'frozen' : 'preview'} />} />
         <div className="stats-strip">
@@ -219,8 +224,8 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
         </div>
         <TierPanel game={game} tier={preview.tier} original={preview.plan} retained />
         {plan.form === 'single' && !!added.length && <p className="hint">包含同一期主策略前 {plan.tickets.length - added.length} 注，新增 {added.length} 注。</p>}
-        {plan.structure && <StructureSummary structure={plan.structure} game={game} bundle={plan} action={
-          <button type="button" className="secondary" onClick={() => copy('structure')}><Clipboard size={16} />{plan.baseCount ? '复制分票清单' : '复制原号码组'}</button>
+        {plan.structure && <StructureSummary structure={plan.structure} game={game} action={
+          <button type="button" className="secondary" onClick={() => copy('structure')}><Clipboard size={16} />复制原号码组</button>
         } />}
         {!plan.structure && ticketList}
         <div className="panel-tail ledger-row-actions">
@@ -239,7 +244,7 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
             <button type="button" className="secondary" onClick={() => copy('added')}>复制新增单式</button>
             <button type="button" className="secondary" onClick={() => onPurchase({ issue: preview.issue, playLabel, plan: {
               ...plan, name: plan.name + ' · 仅新增', version: plan.version + '-added', form: 'single', structure: undefined,
-              retention: undefined, baseCount: undefined, tickets: added, cost: added.length * (plan.cost / plan.tickets.length),
+              tickets: added, cost: added.length * (plan.cost / plan.tickets.length),
             } })}>只记新增 {money(added.length * (plan.cost / plan.tickets.length))}</button>
           </div>
         </details>}
@@ -250,6 +255,7 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
         <section className="panel info-panel archive-help">
           <PanelHeading title="自动留档" action={<span className="feature-icon neutral"><LockKeyhole size={18} /></span>} />
           <p>{custom ? '按这份自定义方案购票后，可通过「记为已购」将票组存入购彩账本。' :
+            overview?.phase === 'frozen' ? (preview.frozen ? '本期已冻结，可在留档记录中核对原票。' : '本期已有冻结档案。当前预览按新规则生成，原档案保持不变。') :
             '计划在 ' + fullTime(preview.issue.freezeAt) + ' 冻结各成本档的主策略、实验策略和随机对照。单式每组 8 注，其余票型按实际展开结算。'}</p>
           <button type="button" className="text-button" onClick={() => navigate('archives', game)}>浏览留档记录</button>
         </section>

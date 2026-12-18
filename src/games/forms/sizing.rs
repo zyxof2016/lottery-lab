@@ -1,4 +1,4 @@
-use super::{MAX_RECOMMENDED_COST, MAX_RECOMMENDED_TICKETS, ZoneSpec, manual, template};
+use super::{MAX_RECOMMENDED_COST, ZoneSpec, banker_rule, manual, recommendation_block, template};
 use crate::domain::{Form, Game, StructureKind};
 use anyhow::{Context, ensure};
 use serde::Serialize;
@@ -16,6 +16,8 @@ pub struct SizingOptions {
     unit_cost: u64,
     max_tickets: usize,
     max_cost: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    banker_note: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -46,7 +48,16 @@ pub fn options(game: Game, play: &str, form: Form) -> anyhow::Result<SizingOptio
 
 fn layout(game: Game, play: &str, form: Form) -> anyhow::Result<(SizingOptions, Vec<ZoneSpec>)> {
     ensure!(form != Form::Single, "单式请直接选择注数。");
-    let schema = manual::schema(game, play, form)?;
+    let mut schema = manual::schema(game, play, form)?;
+    if let Some(reason) = recommendation_block(game, play, form) {
+        anyhow::bail!(reason);
+    }
+    let banker_note = form.is_dantuo().then(|| {
+        let main = &mut schema.fields[0];
+        let (limit, note) = banker_rule(game, form, main.width);
+        main.fixed_max = main.fixed_max.min(limit);
+        note
+    });
     let (kind, specs) = template(game, play, form);
     let zones = specs
         .iter()
@@ -69,9 +80,9 @@ fn layout(game: Game, play: &str, form: Form) -> anyhow::Result<(SizingOptions, 
             kind,
             zones,
             unit_cost: schema.unit_cost,
-            max_tickets: MAX_RECOMMENDED_TICKETS
-                .min((MAX_RECOMMENDED_COST / schema.unit_cost) as usize),
+            max_tickets: (MAX_RECOMMENDED_COST / schema.unit_cost) as usize,
             max_cost: MAX_RECOMMENDED_COST,
+            banker_note,
         },
         specs,
     ))
@@ -97,7 +108,7 @@ pub fn prepare(game: Game, play: &str, form: Form, input: &str) -> anyhow::Resul
     let (specs, ticket_count) = sized_specs(game, form, &options, specs, &sizes)?;
     ensure!(
         ticket_count <= options.max_tickets as u128,
-        "会展开 {ticket_count} 注，超过单方案 {} 元的推荐上限。请减少号码个数。",
+        "会展开 {ticket_count} 注，超过单票 {} 元的推荐上限。请减少号码个数。",
         options.max_cost / 100
     );
     Ok(selection(form, &options, specs, &sizes))
@@ -148,9 +159,8 @@ fn size_zone(
         zone.fixed_min,
         zone.fixed_max
     );
-    let repeated = kind == Group3 && fixed == 2;
     let minimum = zone.total_min.saturating_sub(fixed).max(1);
-    let maximum = zone.total_max.min(zone.range + usize::from(repeated)) - fixed;
+    let maximum = zone.total_max.min(zone.range) - fixed;
     ensure!(
         (minimum..=maximum).contains(&pool),
         "{}{}个数应为 {minimum} 至 {maximum}。",
@@ -160,19 +170,10 @@ fn size_zone(
 
     spec.fixed = fixed;
     spec.total = fixed + pool;
-    spec.take = if repeated {
-        1
-    } else {
-        zone.width.saturating_sub(fixed)
-    };
+    spec.take = zone.width.saturating_sub(fixed);
     Ok(match kind {
         Positions => pool as u128,
-        OrderedDantuo if fixed == 1 => {
-            let total = spec.total as u128;
-            total.pow(3) - (total - 1).pow(3)
-        }
-        OrderedDantuo => 6 * (spec.total as u128 - 1),
-        Group3 if repeated => pool as u128,
+        OrderedDantuo => anyhow::bail!("单选全胆拖仅供手工算奖。"),
         Group3 => manual::combinations(pool, spec.take) * 2,
         Sets | Group6 => manual::combinations(pool, spec.take),
     })
@@ -305,11 +306,11 @@ mod tests {
                 56,
                 200,
             ),
-            (Game::Dlt, "add", Form::DantuoBoth, "4:4,1:3", 12, 300),
-            (Game::Fc3d, "group3", Form::Dantuo, "2:5", 5, 200),
-            (Game::Fc3d, "direct", Form::Dantuo, "2:3", 24, 200),
-            (Game::Kl8, "pick2", Form::Dantuo, "1:12", 12, 200),
-            (Game::Pl3, "group6", Form::Dantuo, "2:5", 5, 200),
+            (Game::Dlt, "add", Form::DantuoBoth, "3:4,1:3", 18, 300),
+            (Game::Dlt, "standard", Form::DantuoFront, "4:4,0:2", 4, 200),
+            (Game::Fc3d, "group3", Form::Multiple, "0:4", 12, 200),
+            (Game::Kl8, "pick3", Form::Dantuo, "1:4", 6, 200),
+            (Game::Pl3, "group6", Form::Multiple, "0:5", 10, 200),
             (
                 Game::Pl5,
                 "standard",
@@ -327,6 +328,15 @@ mod tests {
                 200,
             ),
             (Game::Qlc, "standard", Form::Multiple, "0:10", 120, 200),
+            (
+                Game::Pl5,
+                "standard",
+                Form::Multiple,
+                "0:10,0:10,0:5,0:1,0:1",
+                500,
+                200,
+            ),
+            (Game::Dlt, "add", Form::DantuoBoth, "3:11,1:6", 330, 300),
         ];
         for (game, play, form, input, count, unit_cost) in cases {
             let selection = prepare(game, play, form, input)?;
@@ -357,19 +367,44 @@ mod tests {
                         )
                     );
                 }
-                if play == "group3" {
-                    let fixed = &structure.zones[0].fixed;
-                    assert_eq!(fixed[0], fixed[1]);
-                    assert!(
-                        plan.tickets.iter().all(|ticket| ticket
-                            .main
-                            .iter()
-                            .filter(|&&n| n == fixed[0])
-                            .count()
-                            == 2)
-                    );
-                }
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn custom_banker_limits_leave_room_for_a_prize_in_one_line() -> anyhow::Result<()> {
+        for (game, play, form, valid, invalid) in [
+            (Game::Qlc, "standard", Form::Dantuo, "3:5", "4:5"),
+            (Game::Dlt, "add", Form::DantuoBoth, "3:4,1:2", "4:4,1:2"),
+            (Game::Kl8, "pick3", Form::Dantuo, "1:4", "2:4"),
+            (Game::Kl8, "pick4", Form::Dantuo, "2:5", "3:5"),
+            (Game::Kl8, "pick5", Form::Dantuo, "2:6", "3:6"),
+            (Game::Kl8, "pick6", Form::Dantuo, "3:6", "4:6"),
+            (Game::Kl8, "pick7", Form::Dantuo, "3:6", "4:6"),
+            (Game::Kl8, "pick8", Form::Dantuo, "4:6", "5:6"),
+            (Game::Kl8, "pick9", Form::Dantuo, "5:6", "6:6"),
+            (Game::Kl8, "pick10", Form::Dantuo, "5:6", "6:6"),
+        ] {
+            let selected = prepare(game, play, form, valid)?;
+            assert!(prepare(game, play, form, invalid).is_err(), "{game} {play}");
+            assert_eq!(
+                options(game, play, form)?.zones[0].fixed_max,
+                selected.specs[0].fixed
+            );
+        }
+        for (game, play, input) in [
+            (Game::Fc3d, "direct", "1:3"),
+            (Game::Fc3d, "group3", "2:5"),
+            (Game::Fc3d, "group6", "1:3"),
+            (Game::Pl3, "group3", "1:3"),
+            (Game::Pl3, "group6", "2:5"),
+            (Game::Kl8, "pick2", "1:12"),
+        ] {
+            assert!(prepare(game, play, Form::Dantuo, input).is_err());
+            assert!(options(game, play, Form::Dantuo).is_err());
+            assert!(budgets::list(game, play, Form::Dantuo)?.is_empty());
+            assert!(manual::schema(game, play, Form::Dantuo).is_ok());
         }
         Ok(())
     }
@@ -403,9 +438,9 @@ mod tests {
         let above = "0:10,0:10,0:6,0:1,0:1";
         assert!(prepare(Game::Pl5, "standard", Form::Multiple, within).is_ok());
         assert!(prepare(Game::Pl5, "standard", Form::Multiple, above).is_err());
-        assert!(prepare(Game::Dlt, "add", Form::DantuoBoth, "4:30,1:11").is_ok());
-        assert!(prepare(Game::Dlt, "add", Form::DantuoBoth, "4:31,1:11").is_err());
-        assert!(prepare(Game::Dlt, "standard", Form::DantuoBoth, "4:31,1:11").is_ok());
+        assert!(prepare(Game::Dlt, "add", Form::DantuoBoth, "3:11,1:6").is_ok());
+        assert!(prepare(Game::Dlt, "add", Form::DantuoBoth, "3:12,1:6").is_err());
+        assert!(prepare(Game::Dlt, "standard", Form::DantuoBoth, "3:12,1:6").is_ok());
         assert!(prepare(Game::Kl8, "pick7", Form::Dantuo, "2:12").is_err());
     }
 }

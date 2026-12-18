@@ -4,7 +4,7 @@ export type Page = 'home' | 'plan' | 'draws' | 'calculator' | 'ledger' | 'trends
 
 export type Form = 'single' | 'multiple' | 'multiple_front' | 'multiple_back' | 'multiple_both' | 'dantuo' | 'dantuo_front' | 'dantuo_back' | 'dantuo_both'
 export type BudgetOption = { cost: number; ticketCount: number; isDefault: boolean; budgetLimits?: number[]; presetLabel?: string }
-export type FormOption = { id: Form; label: string }
+export type FormOption = { id: Form; label: string; recommendationBlock?: string }
 export type Play = { id: string; label: string; forms: FormOption[] }
 export type TicketStructure = {
   label: string
@@ -57,7 +57,6 @@ export type Tier = {
   zones: TicketStructure['zones']
   lowerSplit?: boolean
   independent?: Tier
-  addedIndices?: number[]
   settlement: { wins: number; prize: number | null; lost: { ticket: Ticket; outcome: Outcome }[] } | null
 }
 export type Plan = {

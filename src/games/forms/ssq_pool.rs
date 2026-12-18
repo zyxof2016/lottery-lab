@@ -79,7 +79,7 @@ pub(super) fn select(request: &Request<'_>, specs: &[ZoneSpec]) -> Selected {
     }
 }
 
-pub(super) const SHAPE_RULE: &str = "同成本有多种红球胆拖规格时，比较主策略在各规格下能达到的最高总分，取最高的规格。同分优先少胆。";
+pub(super) const SHAPE_RULE: &str = "展开注数相同且有多种红球胆拖规格时，比较主策略在各规格下能达到的最高总分，取最高的规格。同分优先少胆。";
 
 pub(super) fn selection_order(role: Role, automatic: bool, ticket_reason: &str) -> Vec<String> {
     let mut order = vec![if role == Role::Challenger {

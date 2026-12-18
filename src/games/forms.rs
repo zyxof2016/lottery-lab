@@ -10,8 +10,54 @@ pub mod manual;
 pub mod sizing;
 mod ssq_pool;
 
-pub const MAX_RECOMMENDED_TICKETS: usize = 512;
 pub const MAX_RECOMMENDED_COST: u64 = 100_000;
+pub const STRUCTURED_VERSION: &str = "-pool-v2";
+
+// Manual entry and settlement still support every legal form, including old archives.
+pub fn recommendation_block(game: Game, play: &str, form: Form) -> Option<&'static str> {
+    if !form.is_dantuo() {
+        return None;
+    }
+    match game {
+        Game::Fc3d | Game::Pl3 => {
+            Some("该玩法中奖需要匹配全部数字。胆码全不中时无法中奖，因此不推荐胆拖。")
+        }
+        Game::Kl8 if play == "pick2" => {
+            Some("选二必须命中两个号码。胆码全不中时无法中奖，因此不推荐胆拖。")
+        }
+        _ => None,
+    }
+}
+
+// Leave enough non-banker slots in EACH expanded line to reach a positive-hit prize.
+// The back zone of DLT always has exactly one banker when banked.
+fn banker_rule(game: Game, form: Form, width: usize) -> (usize, String) {
+    match game {
+        Game::Ssq => (5, "红球胆码全不中时，命中蓝球仍可中奖。".into()),
+        Game::Dlt if form == Form::DantuoFront => {
+            (4, "前区胆码全不中时，命中两个后区号码仍可中奖。".into())
+        }
+        Game::Dlt if form == Form::DantuoBack => {
+            (0, "后区胆码未中时，命中三个前区号码仍可中奖。".into())
+        }
+        Game::Dlt => (
+            3,
+            "两区胆码全不中时，同一注命中前区两个拖码和后区一个拖码仍可中奖。".into(),
+        ),
+        Game::Qlc => (
+            3,
+            "胆码全不中时，同一注有四个拖码命中基本号码仍可中奖。".into(),
+        ),
+        Game::Kl8 => {
+            let hits = super::kl8::minimum_positive_hits(width);
+            (
+                width - hits,
+                format!("胆码全不中时，同一注命中 {hits} 个拖码仍可中奖。"),
+            )
+        }
+        _ => unreachable!("only recommended banker forms have a prize path"),
+    }
+}
 
 pub fn options(game: Game, play: &str) -> Vec<(Form, &'static str)> {
     use Form::*;
@@ -179,7 +225,8 @@ fn template(game: Game, play: &str, form: Form) -> (StructureKind, Vec<ZoneSpec>
                 (7, 30)
             };
             let fixed = if form == Dantuo {
-                (width - 1).min(3)
+                // Pick two remains available for manual entry with one banker.
+                banker_rule(game, form, width).0.clamp(1, 3)
             } else {
                 0
             };
@@ -307,6 +354,17 @@ fn generate_structured(
 ) -> anyhow::Result<Plan> {
     use sizing::adaptive;
 
+    if let Some(reason) = recommendation_block(request.game, request.play, form) {
+        anyhow::bail!(reason);
+    }
+    let banker_note = if form.is_dantuo() {
+        let main = specs[0];
+        let (limit, note) = banker_rule(request.game, form, main.fixed + main.take);
+        anyhow::ensure!(main.fixed <= limit, "胆码过多。{note}");
+        Some(note)
+    } else {
+        None
+    };
     let automatic = matches!(sizing, Some((_, SizingMode::Adaptive { .. })));
     let scored = matches!(request.game, Game::Fc3d | Game::Ssq) && request.role != Role::Baseline;
     let mut plan = reference_plan(request)?;
@@ -337,18 +395,12 @@ fn generate_structured(
 
                 if request.role != Role::Baseline {
                     if automatic && spec.fixed > 0 {
-                        for (number, count) in adaptive::rank(&plan, &spec, kind)
-                            .into_iter()
-                            .take(adaptive::distinct_bankers(&spec, kind))
+                        for (number, count) in
+                            adaptive::rank(&plan, &spec).into_iter().take(spec.fixed)
                         {
-                            let target = if kind == StructureKind::Group3 && spec.fixed == 2 {
-                                "重号"
-                            } else {
-                                "号码"
-                            };
                             add(
                                 number,
-                                &format!("按胆码频次排序，{count} 注策略参考票包含该{target}"),
+                                &format!("按胆码频次排序，{count} 注策略参考票包含该号码"),
                             );
                         }
                     }
@@ -380,12 +432,8 @@ fn generate_structured(
                         entry.insert(source.to_owned());
                     }
                 }
-                let duplicate = usize::from(kind == StructureKind::Group3 && spec.fixed == 2);
-                values.truncate(spec.total - duplicate);
-                let mut pool = values.split_off(spec.fixed - duplicate);
-                if duplicate == 1 {
-                    values.push(values[0]);
-                }
+                values.truncate(spec.total);
+                let mut pool = values.split_off(spec.fixed);
                 let picks = values
                     .iter()
                     .map(|&number| (number, true))
@@ -427,21 +475,20 @@ fn generate_structured(
     };
     anyhow::ensure!(
         count as u64 * each <= MAX_RECOMMENDED_COST,
-        "单个推荐方案的总成本上限为 {} 元。",
+        "单票成本上限为 {} 元。",
         MAX_RECOMMENDED_COST / 100
     );
     let mut reasons = vec![format!(
         "按{label}规则完整展开 {count} 注，按每注 {} 元计算模拟成本。",
         each / 100
     )];
+    reasons.extend(banker_note);
     if let Some((_, mode)) = sizing {
         match mode {
             SizingMode::Custom => {
                 reasons.push("按你指定的胆码、拖码或各位置的号码个数生成。".into())
             }
-            SizingMode::Budget => {
-                reasons.push("按此成本档的号码个数组票，各独立方案采用相同规格。".into())
-            }
+            SizingMode::Budget => reasons.push("按预设的号码个数组票，各策略采用相同规格。".into()),
             SizingMode::Adaptive {
                 reasons: decision, ..
             } => reasons.extend_from_slice(decision),
@@ -482,13 +529,13 @@ fn generate_structured(
     }
     let ticket_reason = match kind {
         StructureKind::Positions => "从每个对应位置取一个数字，顺序与原位置一致。",
-        StructureKind::Group3 if structure.zones[0].fixed.len() == 2 => {
-            "两个胆码为同一数字，作为每注的重号，并配一个拖码。"
-        }
         StructureKind::Group3 => "选出的两个不同数字各轮流作为重号，形成两注组选3。",
-        StructureKind::Group6 => "由三个不同的数字组成，保留指定胆码。",
-        StructureKind::OrderedDantuo => "在各位置用胆码和拖码排列，并至少保留一次胆码。",
-        StructureKind::Sets => "按各区的选取数量展开，组合均包含该区指定的胆码。",
+        StructureKind::Group6 => "从号码池选出三个不同的数字组成一注组选6。",
+        StructureKind::OrderedDantuo => anyhow::bail!("单选全胆拖仅供手工算奖。"),
+        StructureKind::Sets if form.is_dantuo() => {
+            "每注均包含对应区的胆码，其余号码按各区规则选取。"
+        }
+        StructureKind::Sets => "从各区号码池中按规则选取号码，完整展开所有组合。",
     };
 
     plan.form = form;
@@ -506,16 +553,17 @@ fn generate_structured(
     );
     plan.version = match sizing {
         Some((key, SizingMode::Custom)) => {
-            format!("{}-{}-custom-{key}-v1", plan.version, form.code())
+            format!("{}-{}-custom-{key}", plan.version, form.code())
         }
         Some((key, SizingMode::Budget)) => {
-            format!("{}-{}-budget-{key}-v1", plan.version, form.code())
+            format!("{}-{}-budget-{key}", plan.version, form.code())
         }
         Some((_, SizingMode::Adaptive { .. })) => {
-            format!("{}-{}-adaptive-v1", plan.version, form.code())
+            format!("{}-{}-adaptive", plan.version, form.code())
         }
-        None => format!("{}-{}-v1", plan.version, form.code()),
+        None => format!("{}-{}", plan.version, form.code()),
     };
+    plan.version.push_str(STRUCTURED_VERSION);
     plan.tickets = tickets;
     plan.cost = count as u64 * each;
     plan.reasons = reasons;
@@ -814,7 +862,7 @@ mod tests {
             for (play, _) in game.plays() {
                 let (main, max, extra, extra_max) = game.shape();
                 for (form, _) in options(game, &play) {
-                    if form == Form::Single {
+                    if form == Form::Single || recommendation_block(game, &play, form).is_some() {
                         continue;
                     }
                     let mut expected = None;
@@ -890,17 +938,9 @@ mod tests {
         assert_eq!((dlt.tickets.len(), dlt.cost), (18, 5400));
         let ssq = plan(Game::Ssq, "standard", Form::DantuoBoth)?;
         assert_eq!((ssq.tickets.len(), ssq.cost), (8, 1600));
-        let pl3 = plan(Game::Pl3, "group3", Form::Dantuo)?;
-        let banker = pl3.structure.as_ref().unwrap().zones[0].fixed[0];
-        assert_eq!(
-            pl3.tickets
-                .iter()
-                .filter(|ticket| ticket.main.iter().filter(|&&n| n == banker).count() == 2)
-                .count(),
-            2
-        );
-        let fc3d = plan(Game::Fc3d, "direct", Form::Dantuo)?;
-        assert_eq!(fc3d.tickets.len(), 19);
+        assert!(plan(Game::Pl3, "group3", Form::Dantuo).is_err());
+        assert!(plan(Game::Fc3d, "direct", Form::Dantuo).is_err());
+        assert!(plan(Game::Kl8, "pick2", Form::Dantuo).is_err());
         let qxc = plan(Game::Qxc, "standard", Form::MultipleBoth)?;
         assert_eq!(qxc.tickets.len(), 8);
         assert!(plan(Game::Kl8, "pick1", Form::Dantuo).is_err());

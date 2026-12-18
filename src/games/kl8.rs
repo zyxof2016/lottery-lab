@@ -110,9 +110,12 @@ pub fn settle(ticket: &Ticket, draw: &Draw) -> Outcome {
     )
 }
 
+pub fn minimum_positive_hits(pick: usize) -> usize {
+    [usize::MAX, 1, 2, 2, 2, 3, 3, 4, 4, 4, 5][pick]
+}
+
 pub fn wins(pick: usize, hits: usize) -> bool {
-    let minimum = [usize::MAX, 1, 2, 2, 2, 3, 3, 4, 4, 4, 5][pick];
-    hits >= minimum || (hits == 0 && pick >= 7)
+    hits >= minimum_positive_hits(pick) || (hits == 0 && pick >= 7)
 }
 
 pub fn diagnose(plan: &Plan, draw: &Draw) -> Vec<Diagnosis> {

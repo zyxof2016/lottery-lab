@@ -1,4 +1,4 @@
-use super::{Field, Selected, ZoneSpec, sizing::adaptive};
+use super::{Field, Selected, ZoneSpec};
 use crate::{
     domain::{NumberZone, Plan, PoolEvidence, PoolPick, Role, StructureKind},
     games::{Request, fc3d},
@@ -6,10 +6,10 @@ use crate::{
 use std::cmp::Reverse;
 
 type Code = [u8; 3];
-/// Banker and pool digits of one zone as bit masks.
-type Zone = (u16, u16);
+/// Pool digits of one zone as a bit mask.
+type Zone = u16;
 
-/// Picks the bankers and pools whose expanded tickets have the highest summed strategy score.
+/// Picks the pools whose expanded tickets have the highest summed strategy score.
 pub(super) fn select(
     request: &Request<'_>,
     plan: &Plan,
@@ -23,17 +23,11 @@ pub(super) fn select(
     let zones = zones
         .iter()
         .zip(specs)
-        .map(|(&(bankers, pool), spec)| {
-            let mut fixed: Vec<_> = digits(bankers).collect();
-            if search.repeated {
-                fixed.push(fixed[0]);
-            }
-            NumberZone {
-                label: spec.label.into(),
-                fixed,
-                pool: digits(pool).collect(),
-                take: spec.take,
-            }
+        .map(|(&pool, spec)| NumberZone {
+            label: spec.label.into(),
+            fixed: vec![],
+            pool: digits(pool).collect(),
+            take: spec.take,
         })
         .collect();
     Selected {
@@ -75,8 +69,6 @@ fn subsets(order: &[u8; 10], size: usize) -> Vec<u16> {
 struct Search<'a> {
     kind: StructureKind,
     specs: &'a [ZoneSpec],
-    /// A group 3 ticket form whose banker is the repeated digit of every ticket.
-    repeated: bool,
     /// Strategy score of each legal ticket of the play.
     codes: Vec<(Code, usize)>,
     /// Issue-seeded digit order of each zone. Equal totals keep the first candidate in this order.
@@ -110,7 +102,6 @@ impl<'a> Search<'a> {
         Self {
             kind,
             specs,
-            repeated: kind == StructureKind::Group3 && specs[0].fixed == 2,
             codes,
             orders,
         }
@@ -118,20 +109,13 @@ impl<'a> Search<'a> {
 
     /// Whether the ticket form expands to this ticket. Mirrors `forms::expand`.
     fn contains(&self, zones: &[Zone], code: Code) -> bool {
-        let (bankers, pool) = zones[0];
-        match self.kind {
-            StructureKind::Positions => zones
+        if self.kind == StructureKind::Positions {
+            zones
                 .iter()
                 .zip(code)
-                .all(|(&(_, pool), digit)| pool & bit(digit) != 0),
-            StructureKind::Group3 if self.repeated => {
-                let single = if code[0] == code[1] { code[2] } else { code[0] };
-                bankers == bit(code[1]) && pool & bit(single) != 0
-            }
-            _ => {
-                let used = code.iter().fold(0, |mask, &digit| mask | bit(digit));
-                bankers & !used == 0 && used & !(bankers | pool) == 0
-            }
+                .all(|(&pool, digit)| pool & bit(digit) != 0)
+        } else {
+            code.iter().all(|&digit| zones[0] & bit(digit) != 0)
         }
     }
 
@@ -147,20 +131,12 @@ impl<'a> Search<'a> {
         if self.kind == StructureKind::Positions {
             return self.best_positions();
         }
-        let spec = &self.specs[0];
-        let order = &self.orders[0];
-        let pools = subsets(order, spec.total - spec.fixed);
-        let mut best: Option<(Zone, usize)> = None;
-        for bankers in subsets(order, adaptive::distinct_bankers(spec, self.kind)) {
-            for &pool in pools.iter().filter(|&&pool| pool & bankers == 0) {
-                let total = self.total(&[(bankers, pool)]);
-                if best.is_none_or(|(_, top)| total > top) {
-                    best = Some(((bankers, pool), total));
-                }
-            }
-        }
-        let (zone, total) = best.expect("the ticket form has a legal selection");
-        (vec![zone], total)
+        let (pool, total) = subsets(&self.orders[0], self.specs[0].total)
+            .into_iter()
+            .map(|pool| (pool, self.total(&[pool])))
+            .min_by_key(|&(_, total)| Reverse(total))
+            .expect("the ticket form has a legal pool");
+        (vec![pool], total)
     }
 
     fn best_positions(&self) -> (Vec<Zone>, usize) {
@@ -217,7 +193,7 @@ impl<'a> Search<'a> {
             }
         }
         let (pools, total) = best.expect("each position has a legal pool");
-        (pools.iter().map(|&pool| (0, pool)).collect(), total)
+        (pools.to_vec(), total)
     }
 
     fn evidence(&self, zones: &[Zone], scores: &fc3d::Scores, follow: bool) -> Vec<PoolEvidence> {
@@ -226,7 +202,7 @@ impl<'a> Search<'a> {
             .iter()
             .zip(self.specs)
             .enumerate()
-            .map(|(index, (&(bankers, pool), spec))| {
+            .map(|(index, (&pool, spec))| {
                 let position = match spec.field {
                     Field::Position(position) => Some(position),
                     _ => None,
@@ -257,28 +233,24 @@ impl<'a> Search<'a> {
                     };
                     let pick = PoolPick {
                         number: digit,
-                        banker: bankers & bit(digit) != 0,
+                        banker: false,
                         source: format!("{weighted}，所在 {count} 注合计 {sum} 分"),
                     };
                     (pick, sum)
                 };
-                let mut picks: Vec<_> = digits(bankers).map(|digit| pick(digit).0).collect();
-                if self.repeated {
-                    picks.push(picks[0].clone());
-                }
                 let mut pooled: Vec<_> = digits(pool).map(pick).collect();
                 pooled.sort_by_key(|(_, sum)| Reverse(*sum));
-                picks.extend(pooled.into_iter().map(|(pick, _)| pick));
+                let picks: Vec<_> = pooled.into_iter().map(|(pick, _)| pick).collect();
 
                 // Unselected digits are ordered by the total they reach when swapped into the pool.
                 let mut rest: Vec<_> = self.orders[index]
                     .iter()
-                    .filter(|&&digit| (bankers | pool) & bit(digit) == 0)
+                    .filter(|&&digit| pool & bit(digit) == 0)
                     .map(|&digit| {
                         let swapped = digits(pool)
                             .map(|out| {
                                 let mut zones = zones.to_vec();
-                                zones[index].1 = (pool ^ bit(out)) | bit(digit);
+                                zones[index] = (pool ^ bit(out)) | bit(digit);
                                 self.total(&zones)
                             })
                             .max()
@@ -289,7 +261,6 @@ impl<'a> Search<'a> {
                     .collect();
                 rest.sort_by_key(|&(_, swapped)| Reverse(swapped));
                 let mut reference: Vec<_> = picks.iter().map(|pick| pick.number).collect();
-                reference.dedup();
                 reference.extend(rest.into_iter().map(|(digit, _)| digit));
                 PoolEvidence {
                     label: spec.label.into(),
@@ -302,7 +273,8 @@ impl<'a> Search<'a> {
     }
 }
 
-pub(super) const SHAPE_RULE: &str = "同成本有多种规格时，比较主策略在各规格下能达到的最高总分，取最高的规格。同分时胆拖优先少胆，定位复式优先默认分配。";
+pub(super) const SHAPE_RULE: &str =
+    "比较各位置分配下主策略能达到的最高总分，取最高的分配。同分时优先默认分配。";
 
 pub(super) fn selection_order(
     request: &Request<'_>,
@@ -322,7 +294,7 @@ pub(super) fn selection_order(
         order.push(SHAPE_RULE.into());
     }
     order.extend([
-        "枚举该规格下胆码、拖码或各位置号码的全部搭配，把展开后每一注的得分相加。".into(),
+        "枚举该规格下号码池的全部搭配，把展开后每一注的得分相加。".into(),
         "取总分最高的搭配。总分相同时，按期次种子确定先后。".into(),
         ticket_reason.into(),
     ]);
@@ -355,16 +327,11 @@ mod tests {
             .collect()
     }
 
-    const SHAPES: [(&str, Form, &str); 9] = [
+    const SHAPES: [(&str, Form, &str); 4] = [
         ("direct", Form::Multiple, "0:2,0:3,0:1"),
         ("direct", Form::Multiple, "0:1,0:2,0:5"),
-        ("direct", Form::Dantuo, "1:3"),
-        ("direct", Form::Dantuo, "2:2"),
         ("group3", Form::Multiple, "0:4"),
-        ("group3", Form::Dantuo, "1:3"),
-        ("group3", Form::Dantuo, "2:4"),
         ("group6", Form::Multiple, "0:5"),
-        ("group6", Form::Dantuo, "2:3"),
     ];
 
     #[test]
@@ -417,15 +384,11 @@ mod tests {
 
                 // Moving any single digit in or out of a zone never beats the selection.
                 for index in 0..zones.len() {
-                    let (bankers, pool) = zones[index];
-                    for out in digits(bankers | pool) {
-                        for digit in digits(!(bankers | pool)) {
+                    let pool = zones[index];
+                    for out in digits(pool) {
+                        for digit in digits(!pool) {
                             let mut swapped = zones.clone();
-                            swapped[index] = if bankers & bit(out) != 0 {
-                                ((bankers ^ bit(out)) | bit(digit), pool)
-                            } else {
-                                (bankers, (pool ^ bit(out)) | bit(digit))
-                            };
+                            swapped[index] = (pool ^ bit(out)) | bit(digit);
                             assert!(search.total(&swapped) <= total, "{play} {form:?} {sizes}");
                         }
                     }
@@ -440,14 +403,14 @@ mod tests {
     }
 
     #[test]
-    fn evidence_of_a_zone_without_positions_adds_up_every_position() -> anyhow::Result<()> {
+    fn group_evidence_uses_the_pooled_digit_scores() -> anyhow::Result<()> {
         let history = history();
-        let shape = sizing::prepare(Game::Fc3d, "direct", Form::Dantuo, "1:3")?;
+        let shape = sizing::prepare(Game::Fc3d, "group6", Form::Multiple, "0:4")?;
         for role in [Role::Primary, Role::Challenger] {
             let request = Request {
                 game: Game::Fc3d,
                 issue: "2026041",
-                play: "direct",
+                play: "group6",
                 count: 8,
                 role,
                 sample: 0,
@@ -455,17 +418,17 @@ mod tests {
             };
             let plan = reference_plan(&request)?;
             let selected = select(&request, &plan, shape.kind, &shape.specs);
-            let banker = &selected.evidence[0].picks[0];
+            let pick = &selected.evidence[0].picks[0];
             let rows = fc3d::scores(&request, true).digits;
-            let score: usize = rows.iter().map(|row| row[usize::from(banker.number)]).sum();
-            assert!(rows[1..].iter().flatten().any(|&value| value > 0));
+            let score = rows[0][usize::from(pick.number)];
+            assert!(score > 0);
             assert!(
-                banker.source.contains(&format!(
+                pick.source.contains(&format!(
                     "共{} {score}",
                     if role == Role::Primary { "出现" } else { "" }
                 )),
                 "{}",
-                banker.source
+                pick.source
             );
         }
         Ok(())
@@ -496,7 +459,7 @@ mod tests {
         for &a in &pools[0] {
             for &b in &pools[1] {
                 for &c in &pools[2] {
-                    exhaustive = exhaustive.max(search.total(&[(0, a), (0, b), (0, c)]));
+                    exhaustive = exhaustive.max(search.total(&[a, b, c]));
                 }
             }
         }
@@ -506,8 +469,8 @@ mod tests {
 
     #[test]
     fn equal_scores_do_not_favor_small_digits() -> anyhow::Result<()> {
-        let shape = sizing::prepare(Game::Fc3d, "group6", Form::Dantuo, "1:3")?;
-        let mut bankers = BTreeSet::new();
+        let shape = sizing::prepare(Game::Fc3d, "group6", Form::Multiple, "0:4")?;
+        let mut picked = BTreeSet::new();
         for issue in 1..=40 {
             let issue = Game::Fc3d.issue_for(2026, issue);
             let request = Request {
@@ -521,9 +484,9 @@ mod tests {
             };
             let plan = reference_plan(&request)?;
             let selected = select(&request, &plan, shape.kind, &shape.specs);
-            bankers.insert(selected.zones[0].fixed[0]);
+            picked.extend(selected.zones[0].pool.iter().copied());
         }
-        assert!(bankers.len() >= 8, "{bankers:?}");
+        assert_eq!(picked.len(), 10);
         Ok(())
     }
 }

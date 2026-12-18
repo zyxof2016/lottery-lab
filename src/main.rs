@@ -432,6 +432,7 @@ async fn preview(State(lab): State<Arc<Lab>>, Query(query): Query<PlanQuery>) ->
                 "所选玩法不支持这个票型。".into(),
             ));
         }
+        check_recommendation(query.game, play, form)?;
         if query
             .cost
             .is_some_and(|cost| cost > games::forms::MAX_RECOMMENDED_COST)
@@ -439,7 +440,7 @@ async fn preview(State(lab): State<Arc<Lab>>, Query(query): Query<PlanQuery>) ->
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 format!(
-                    "单个推荐方案的总成本上限为 {} 元。",
+                    "单票成本上限为 {} 元。",
                     games::forms::MAX_RECOMMENDED_COST / 100
                 ),
             ));
@@ -518,16 +519,17 @@ async fn archive_budgets(
             .into_iter()
             .map(|budget| (budget.option.cost, budget.option))
             .collect();
-        if archived && query.game == Game::Kl8 {
+        if archived {
             let costs = lab.store()?.archived_costs(query.game, &play, form)?;
             for (cost, ticket_count) in costs {
                 options.entry(cost).or_insert(budgets::BudgetOption {
                     cost,
                     ticket_count,
                     is_default: false,
-                    budget_limits: vec![],
                 });
             }
+        } else {
+            check_recommendation(query.game, &play, form)?;
         }
         Ok(Json(options.into_values().collect::<Vec<_>>()).into_response())
     })
@@ -672,12 +674,20 @@ async fn replay(
     .await
 }
 
+fn check_recommendation(game: Game, play: &str, form: Form) -> Result<(), ApiError> {
+    if let Some(reason) = games::forms::recommendation_block(game, play, form) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, reason.into()));
+    }
+    Ok(())
+}
+
 fn replay_budget(
     game: Game,
     play: &str,
     form: Form,
     cost: Option<Money>,
 ) -> Result<Budget, ApiError> {
+    check_recommendation(game, play, form)?;
     budgets::list(game, play, form)?
         .into_iter()
         .find(|budget| cost.map_or(budget.option.is_default, |cost| budget.option.cost == cost))
