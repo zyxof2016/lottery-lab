@@ -118,11 +118,7 @@ pub fn schema(game: Game, play: &str, form: Form) -> anyhow::Result<EntrySchema>
     Ok(EntrySchema {
         label,
         kind,
-        unit_cost: if game == Game::Dlt && play == "add" {
-            300
-        } else {
-            200
-        },
+        unit_cost: crate::games::unit_cost(game, play),
         fields,
     })
 }

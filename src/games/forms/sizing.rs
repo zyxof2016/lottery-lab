@@ -111,7 +111,7 @@ pub fn prepare(game: Game, play: &str, form: Form, input: &str) -> anyhow::Resul
         "会展开 {ticket_count} 注，超过单票 {} 元的推荐上限。请减少号码个数。",
         options.max_cost / 100
     );
-    Ok(selection(form, &options, specs, &sizes))
+    Ok(selection(form, &options, specs))
 }
 
 fn sized_specs(
@@ -195,6 +195,30 @@ fn has_multiple_position(
     }
 }
 
+fn zone_choices(
+    spec: ZoneSpec,
+    zone: &ZoneOptions,
+    kind: StructureKind,
+    limit: u128,
+) -> Vec<(ZoneSpec, u128)> {
+    let mut choices = Vec::new();
+    for fixed in zone.fixed_min..=zone.fixed_max {
+        for pool in zone.total_min.saturating_sub(fixed).max(1)..=zone.total_max - fixed {
+            let mut sized = spec;
+            let Ok(count) = size_zone(&mut sized, zone, kind, fixed, pool) else {
+                continue;
+            };
+            if count > limit {
+                break;
+            }
+            if count > 0 {
+                choices.push((sized, count));
+            }
+        }
+    }
+    choices
+}
+
 fn exact_shapes(
     game: Game,
     form: Form,
@@ -204,21 +228,7 @@ fn exact_shapes(
 ) -> Vec<Selection> {
     let mut partial = vec![(vec![], tickets as u128)];
     for (&spec, zone) in template.iter().zip(&layout.zones) {
-        let mut choices = Vec::new();
-        for fixed in zone.fixed_min..=zone.fixed_max {
-            for pool in zone.total_min.saturating_sub(fixed).max(1)..=zone.total_max - fixed {
-                let mut sized = spec;
-                let Ok(count) = size_zone(&mut sized, zone, layout.kind, fixed, pool) else {
-                    continue;
-                };
-                if count > tickets as u128 {
-                    break;
-                }
-                if count != 0 && (tickets as u128) % count == 0 {
-                    choices.push((sized, count));
-                }
-            }
-        }
+        let choices = zone_choices(spec, zone, layout.kind, tickets as u128);
         partial = partial
             .into_iter()
             .flat_map(|(prefix, left)| {
@@ -244,13 +254,7 @@ fn exact_shapes(
                     specs.iter().map(|spec| spec.total),
                 )
         })
-        .map(|(specs, _)| {
-            let sizes = specs
-                .iter()
-                .map(|spec| (spec.fixed, spec.total - spec.fixed))
-                .collect::<Vec<_>>();
-            selection(form, layout, specs, &sizes)
-        })
+        .map(|(specs, _)| selection(form, layout, specs))
         .collect();
     shapes.sort_by_key(|shape| {
         shape
@@ -263,15 +267,10 @@ fn exact_shapes(
     shapes
 }
 
-fn selection(
-    form: Form,
-    options: &SizingOptions,
-    specs: Vec<ZoneSpec>,
-    sizes: &[(usize, usize)],
-) -> Selection {
-    let key = sizes
+fn selection(form: Form, options: &SizingOptions, specs: Vec<ZoneSpec>) -> Selection {
+    let key = specs
         .iter()
-        .map(|(fixed, pool)| format!("{fixed}x{pool}"))
+        .map(|spec| format!("{}x{}", spec.fixed, spec.total - spec.fixed))
         .collect::<Vec<_>>()
         .join("-");
     Selection {

@@ -16,6 +16,14 @@ use std::collections::{BTreeSet, HashSet};
 
 pub const ARCHIVE_TICKETS: usize = 8;
 
+fn unit_cost(game: Game, play: &str) -> u64 {
+    if game == Game::Dlt && play == "add" {
+        300
+    } else {
+        200
+    }
+}
+
 pub struct Request<'a> {
     pub game: Game,
     pub issue: &'a str,
@@ -75,7 +83,7 @@ impl Request<'_> {
             role: self.role,
             name: name.into(),
             version: format!("{}-{version}", self.game),
-            cost: tickets.len() as u64 * if self.play == "add" { 300 } else { 200 },
+            cost: tickets.len() as u64 * unit_cost(self.game, self.play),
             extra_budget: false,
             budget_limits: vec![],
             preset_label: None,

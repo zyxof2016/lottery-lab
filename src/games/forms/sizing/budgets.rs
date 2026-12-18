@@ -1,9 +1,13 @@
-use super::{Selection, adaptive, exact_shapes, layout, selection, sized_specs};
+use super::{
+    Selection, SizingOptions, ZoneSpec, adaptive, exact_shapes, has_multiple_position, layout,
+    selection, sized_specs, zone_choices,
+};
 use crate::{
     domain::{Form, Game, Money, Plan, Role, StructureKind},
     games::{
         ARCHIVE_TICKETS, Request,
         forms::{self, SizingMode},
+        unit_cost,
     },
 };
 use serde::Serialize;
@@ -78,6 +82,77 @@ impl ResolvedBudget<'_> {
     }
 }
 
+// Keep one representative per reachable count after each zone. This bounds the
+// search even for seven positions. Prefer balanced changes from the template.
+fn reachable_shapes(
+    game: Game,
+    form: Form,
+    options: &SizingOptions,
+    template: &[ZoneSpec],
+) -> BTreeMap<u128, Vec<ZoneSpec>> {
+    let limit = options.max_tickets as u128;
+    let mut partial = BTreeMap::from([(1_u128, (0_usize, Vec::<ZoneSpec>::new()))]);
+    for (&original, zone) in template.iter().zip(&options.zones) {
+        let choices = zone_choices(original, zone, options.kind, limit);
+        let mut next = BTreeMap::new();
+        for (count, (distance, prefix)) in partial {
+            for &(spec, factor) in &choices {
+                let total = count * factor;
+                if total > limit {
+                    continue;
+                }
+                let score = distance + spec.total.abs_diff(original.total).pow(2);
+                if next.get(&total).is_some_and(|(best, _)| *best <= score) {
+                    continue;
+                }
+                let mut specs = prefix.clone();
+                specs.push(spec);
+                if specs.len() == template.len()
+                    && !has_multiple_position(
+                        game,
+                        form,
+                        options.kind,
+                        specs.iter().map(|s| s.total),
+                    )
+                {
+                    continue;
+                }
+                next.insert(total, (score, specs));
+            }
+        }
+        partial = next;
+    }
+    partial
+        .into_iter()
+        .map(|(n, (_, specs))| (n, specs))
+        .collect()
+}
+
+// Only sample counts produced by a single complete structure. Scale the
+// squared gap by the combined count so small tickets get finer steps.
+fn extend_presets(
+    presets: &mut BTreeMap<u128, Option<Selection>>,
+    mut candidates: BTreeMap<u128, Vec<ZoneSpec>>,
+    form: Form,
+    options: &SizingOptions,
+    extra: usize,
+) {
+    let largest = candidates.keys().chain(presets.keys()).copied().max();
+    for _ in 0..extra {
+        let Some(count) = candidates.keys().copied().max_by_key(|&count| {
+            let gap = presets
+                .keys()
+                .map(|&n| 1_000 * n.abs_diff(count).pow(2) / (n + count))
+                .min();
+            (Some(count) == largest, gap)
+        }) else {
+            break;
+        };
+        let specs = candidates.remove(&count).unwrap();
+        presets.insert(count, Some(selection(form, options, specs)));
+    }
+}
+
 pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
     let make_budget =
         |ticket_count: usize, selection: Option<Selection>, unit_cost: Money| Budget {
@@ -122,11 +197,23 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
             if count <= options.max_tickets as u128 {
                 presets
                     .entry(count)
-                    .or_insert_with(|| Some(selection(form, &options, specs, &sizes)));
+                    .or_insert_with(|| Some(selection(form, &options, specs)));
             }
         }
         sizes[index].1 = zone.default_pool;
     }
+    let mut candidates = reachable_shapes(game, form, &options, &template);
+    candidates.retain(|count, _| *count > default_count && !presets.contains_key(count));
+    // Pick the common DLT tiers first so adding the surcharge preserves the
+    // same shapes. Only basic play can use the remaining, larger tickets.
+    let basic_only = if game == Game::Dlt {
+        let shared_limit = options.max_cost / unit_cost(game, "add");
+        candidates.split_off(&u128::from(shared_limit + 1))
+    } else {
+        BTreeMap::new()
+    };
+    extend_presets(&mut presets, candidates, form, &options, 8);
+    extend_presets(&mut presets, basic_only, form, &options, 2);
     let mut budgets: Vec<_> = presets
         .into_iter()
         .map(|(count, shape)| make_budget(count as usize, shape, options.unit_cost))
@@ -289,15 +376,69 @@ mod tests {
     }
 
     #[test]
-    fn dlt_uses_the_same_presets_regardless_of_unit_price() -> anyhow::Result<()> {
+    fn dlt_preserves_every_shared_preset_when_switching_to_add() -> anyhow::Result<()> {
         for (form, _) in forms::options(Game::Dlt, "standard") {
-            let counts = |play| -> anyhow::Result<Vec<_>> {
+            let shared = |play| -> anyhow::Result<Vec<_>> {
                 Ok(list(Game::Dlt, play, form)?
                     .into_iter()
-                    .map(|b| b.option.ticket_count)
+                    .filter(|b| b.option.ticket_count * 300 <= 100_000)
+                    .map(|b| (b.option.ticket_count, b.selection.map(|s| s.key)))
                     .collect())
             };
-            assert_eq!(counts("standard")?, counts("add")?);
+            assert_eq!(shared("standard")?, shared("add")?, "{form:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn presets_reach_the_largest_whole_ticket_within_the_cap() -> anyhow::Result<()> {
+        use Form::*;
+        use Game::*;
+        for (game, play, form, largest) in [
+            (Ssq, "standard", MultipleFront, 462),
+            (Ssq, "standard", MultipleBack, 16),
+            (Ssq, "standard", MultipleBoth, 448),
+            (Ssq, "standard", Dantuo, 495),
+            (Ssq, "standard", DantuoBoth, 495),
+            (Dlt, "standard", MultipleFront, 462),
+            (Dlt, "add", MultipleFront, 252),
+            (Dlt, "standard", MultipleBoth, 441),
+            (Dlt, "add", MultipleBoth, 330),
+            (Dlt, "standard", DantuoFront, 496),
+            (Dlt, "standard", DantuoBoth, 495),
+            (Dlt, "add", DantuoBoth, 330),
+            (Kl8, "pick10", Multiple, 286),
+            (Kl8, "pick10", Dantuo, 495),
+            (Qlc, "standard", Dantuo, 495),
+            (Fc3d, "direct", Multiple, 500),
+            (Pl3, "direct", Multiple, 500),
+            (Pl5, "standard", Multiple, 500),
+            (Qxc, "standard", MultipleBoth, 500),
+        ] {
+            let budgets = list(game, play, form)?;
+            assert_eq!(
+                budgets.last().unwrap().option.ticket_count,
+                largest,
+                "{game} {play} {form:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ssq_adds_mid_and_high_tiers_without_changing_existing_presets() -> anyhow::Result<()> {
+        for (form, original) in [
+            (Form::MultipleBoth, [14, 21, 28, 56, 168]),
+            (Form::DantuoBoth, [8, 12, 16, 20, 40]),
+        ] {
+            let budgets = list(Game::Ssq, "standard", form)?;
+            let counts: Vec<_> = budgets.iter().map(|b| b.option.ticket_count).collect();
+            assert_eq!(counts.len(), original.len() + 8);
+            assert!(original.iter().all(|n| counts.contains(n)));
+            assert!(budgets[0].option.is_default);
+            assert!(counts.iter().any(|n| (60..100).contains(n)));
+            assert!(counts.iter().any(|n| (200..300).contains(n)));
+            assert!(counts.iter().any(|n| (300..400).contains(n)));
         }
         Ok(())
     }
@@ -305,13 +446,10 @@ mod tests {
     #[test]
     fn kl8_pick_three_uses_regular_compound_costs_and_reference_tickets() -> anyhow::Result<()> {
         let budgets = list(Game::Kl8, "pick3", Form::Multiple)?;
-        assert_eq!(
-            budgets
-                .iter()
-                .map(|budget| budget.option.cost)
-                .collect::<Vec<_>>(),
-            [800, 2000, 4000]
-        );
+        let costs: Vec<_> = budgets.iter().map(|budget| budget.option.cost).collect();
+        assert_eq!(&costs[..3], &[800, 2000, 4000]);
+        assert_eq!(costs.len(), 11);
+        assert_eq!(costs.last(), Some(&91_000));
         for (role, version) in [
             (
                 Role::Primary,

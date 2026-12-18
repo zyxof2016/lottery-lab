@@ -153,6 +153,8 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
   const custom = !blocked && form !== 'single' && customMode
   const budgets = useRemote<BudgetOption[]>(!blocked && form !== 'single' && !custom ? '/api/archives/budgets?' + new URLSearchParams({ game, play, form }) : null)
   const budget = budgets.data?.find(option => option.cost === preferredCost) ?? budgets.data?.find(option => option.isDefault)
+  const addedCost = game === 'dlt' && budget ? budget.ticketCount * 300 : 0
+  const exceedsAddLimit = addedCost > 100_000
   const query = new URLSearchParams({ game, play, form, count: String(form === 'single' ? count : 8), role })
   if (custom && selectedSizes) query.set('sizes', selectedSizes)
   if (budget && !budget.isDefault) query.set('cost', String(budget.cost))
@@ -193,10 +195,11 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
   return <>
     <PageIntro title="推荐方案" description="复式和胆拖按一张票完整展开，单票上限 1,000 元。" game={game} navigate={navigate} page="plan" />
     <div className="panel control-strip plan-controls">
-      <PlaySelect game={game} options={overview?.plays} value={play} onChange={value => {
+      <PlaySelect game={game} options={overview?.plays} value={play} disabledPlay={exceedsAddLimit ? 'add' : undefined} onChange={value => {
         const compatible = formOptions(overview, value).some(option => option.id === form)
         const cost = game === 'dlt' && budget && !budget.isDefault
-          ? budget.ticketCount * (value === 'add' ? 300 : 200) : undefined
+          ? value === 'add' ? addedCost : budget.ticketCount * 200
+          : undefined
         update({ play: value, cost, form: compatible ? form : undefined,
           custom: compatible && custom ? 1 : undefined, sizes: game === 'dlt' ? selectedSizes : undefined })
       }} />
@@ -209,6 +212,7 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
       {budget && budgets.data && <BudgetSelect byCount budgets={budgets.data} budget={budget} onChange={cost => update({ cost })} />}
       <label><span>策略</span><select value={role} aria-label="策略" onChange={event => update({ role: event.target.value })}>{roles.map(item => <option value={item} key={item}>{roleLabels[item]}</option>)}</select></label>
     </div>
+    {exceedsAddLimit && <p className="hint"><Info size={16} />本档追加后为 {money(addedCost)}，超过单票 1,000 元上限。如需追加，请先选择 333 注以内的档位。</p>}
     {bankerNotice && !blocked && <p className="hint"><Info size={16} />{bankerNotice}</p>}
     {budget && preferredCost != null && budget.cost !== preferredCost && <p className="hint">该成本档已不可用，已显示默认档。</p>}
     {custom && <PlanSizing key={(game === 'dlt' ? game : play) + '/' + form} game={game} play={play} form={form} generating={resource.loading}

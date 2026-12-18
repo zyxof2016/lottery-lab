@@ -212,13 +212,13 @@ export function formOptions(overview: GameOverview | undefined, play: string) {
   return overview?.plays.find(option => option.id === play)?.forms || [singleForm]
 }
 
-export function PlaySelect({ game, options, value, onChange }: {
-  game: Game; options?: Pick<Play, 'id' | 'label'>[]; value: string; onChange: (value: string) => void
+export function PlaySelect({ game, options, value, disabledPlay, onChange }: {
+  game: Game; options?: Pick<Play, 'id' | 'label'>[]; value: string; disabledPlay?: string; onChange: (value: string) => void
 }) {
   if (!options || options.length < 2) return null
   const label = game === 'dlt' ? '是否追加' : game === 'kl8' ? '选几' : '玩法'
   return <label><span>{label}</span><select aria-label={label} value={value} onChange={event => onChange(event.target.value)}>
-    {options.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+    {options.map(item => <option key={item.id} value={item.id} disabled={item.id === disabledPlay}>{item.label}</option>)}
   </select></label>
 }
 

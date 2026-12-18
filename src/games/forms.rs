@@ -468,11 +468,7 @@ fn generate_structured(
     };
     let tickets = expand(request.game, &structure);
     let count = tickets.len();
-    let each = if request.game == Game::Dlt && request.play == "add" {
-        300
-    } else {
-        200
-    };
+    let each = super::unit_cost(request.game, request.play);
     anyhow::ensure!(
         count as u64 * each <= MAX_RECOMMENDED_COST,
         "单票成本上限为 {} 元。",
