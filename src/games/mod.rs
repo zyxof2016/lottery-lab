@@ -182,6 +182,11 @@ pub fn settle_with_lower(game: Game, plan: &Plan, draw: &Draw, lower: Option<&Pl
         cost: plan.cost,
         extra_budget: plan.extra_budget,
         prize: outcomes.iter().map(|outcome| outcome.prize).sum(),
+        bankers: plan
+            .structure
+            .as_ref()
+            .filter(|_| plan.form.is_dantuo() && plan.base_count.is_none())
+            .and_then(|structure| forms::banker_hits(structure, draw)),
         wins: outcomes
             .iter()
             .filter(|outcome| outcome.grade.is_some())
@@ -425,6 +430,55 @@ impl Random {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tied_dlt_and_qxc_scores_keep_the_first_drawn_candidate() -> anyhow::Result<()> {
+        for game in [Game::Dlt, Game::Qxc] {
+            for (play, _) in game.plays() {
+                for role in [Role::Primary, Role::Challenger] {
+                    let request = Request {
+                        game,
+                        issue: "26145",
+                        play: &play,
+                        count: 4,
+                        role,
+                        sample: 0,
+                        history: &[],
+                    };
+                    let first = if game == Game::Dlt {
+                        let mut rng = request.rng("joint-zones");
+                        Ticket::new(
+                            rng.sample(&(1..=35).collect::<Vec<_>>(), 5),
+                            rng.sample(&(1..=12).collect::<Vec<_>>(), 2),
+                        )
+                    } else {
+                        let mut rng = request.rng("last-position");
+                        Ticket::new(
+                            (0..6).map(|_| rng.index(10) as u8).collect(),
+                            vec![rng.index(15) as u8],
+                        )
+                    };
+                    let plan = generate(&request)?;
+                    assert_eq!(plan.tickets[0], first);
+                    assert_eq!(plan.trace.sampled[0], first);
+                    assert!(
+                        plan.trace
+                            .selection_order
+                            .iter()
+                            .any(|s| s.contains("最先抽到"))
+                    );
+                    let compound = forms::generate_form(&request, Form::MultipleBoth)?;
+                    let zone = &compound.structure.unwrap().zones[0];
+                    if game == Game::Qxc {
+                        assert!(zone.pool.contains(&first.main[0]));
+                    } else {
+                        assert!(first.main.iter().all(|n| zone.pool.contains(n)));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn each_play_generates_deterministic_unique_tickets_at_equal_cost() -> anyhow::Result<()> {

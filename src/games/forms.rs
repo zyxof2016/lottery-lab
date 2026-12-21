@@ -1,7 +1,7 @@
 use super::{Request, add_spread_diagnosis, generate, position_diagnoses};
 use crate::domain::{
-    Diagnosis, Draw, Form, Game, NumberZone, Plan, PoolEvidence, PoolPick, Role, StructureKind,
-    Ticket, TicketStructure, Trace,
+    BankerHits, Diagnosis, Draw, Form, Game, NumberZone, Plan, PoolEvidence, PoolPick, Role,
+    StructureKind, Ticket, TicketStructure, Trace,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -367,6 +367,7 @@ fn generate_structured(
     };
     let automatic = matches!(sizing, Some((_, SizingMode::Adaptive { .. })));
     let scored = matches!(request.game, Game::Fc3d | Game::Ssq) && request.role != Role::Baseline;
+    let seeded_pool = kind == StructureKind::Sets && !scored && request.role != Role::Baseline;
     let mut plan = reference_plan(request)?;
     let mut rng = request.rng(form.code());
     let mut pool_evidence = Vec::new();
@@ -393,17 +394,11 @@ fn generate_structured(
                     }
                 };
 
-                if request.role != Role::Baseline {
-                    if automatic && spec.fixed > 0 {
-                        for (number, count) in
-                            adaptive::rank(&plan, &spec).into_iter().take(spec.fixed)
-                        {
-                            add(
-                                number,
-                                &format!("按胆码频次排序，{count} 注策略参考票包含该号码"),
-                            );
-                        }
+                if seeded_pool {
+                    for (number, source) in adaptive::pool_order(request, &plan, &spec, automatic) {
+                        add(number, &source);
                     }
+                } else if request.role != Role::Baseline {
                     for (i, ticket) in plan.tickets.iter().enumerate() {
                         let source = format!("首次出现在策略参考第 {} 注", i + 1);
                         match spec.field {
@@ -559,6 +554,9 @@ fn generate_structured(
         }
         None => format!("{}-{}", plan.version, form.code()),
     };
+    if seeded_pool {
+        plan.version.push_str("-seeded");
+    }
     plan.version.push_str(STRUCTURED_VERSION);
     plan.tickets = tickets;
     plan.cost = count as u64 * each;
@@ -569,7 +567,7 @@ fn generate_structured(
         Game::Ssq if scored => ssq_pool::selection_order(request.role, automatic, ticket_reason),
         _ => selection_order(request.game, request.role, Some(ticket_reason)),
     };
-    if request.game == Game::Kl8 && request.role != Role::Baseline {
+    if matches!(request.game, Game::Kl8 | Game::Dlt | Game::Qxc) && request.role != Role::Baseline {
         order.insert(1, "参考票同分时，优先取按期次种子最先抽到的候选。".into());
     }
     if automatic && matches!(request.game, Game::Fc3d | Game::Ssq) {
@@ -583,11 +581,17 @@ fn generate_structured(
         }
     } else if automatic {
         if request.role != Role::Baseline {
-            order[0] = "取本策略参考票中频次靠前的号码做胆码。同频按首次出现次序，再按号码升序。拖码沿用参考票入选次序。".into();
+            order[0] = "取本策略参考票中频次靠前的号码做胆码。同频按首次出现次序排列。拖码沿用参考票入选次序。".into();
         }
         order.insert(
             0,
             "在相同注数下，比较主策略的胆码分界，定下各区的胆码和拖码个数。".into(),
+        );
+    }
+    if seeded_pool {
+        order.insert(
+            1,
+            "同一注参考票中首次出现的号码，按期次种子确定先后。".into(),
         );
     }
     plan.trace = Trace {
@@ -728,6 +732,26 @@ fn cartesian<'a>(positions: impl Iterator<Item = &'a [u8]>) -> Vec<Vec<u8>> {
     })
 }
 
+pub fn banker_hits(structure: &TicketStructure, draw: &Draw) -> Option<BankerHits> {
+    if structure.kind != StructureKind::Sets {
+        return None;
+    }
+    let mut count = BankerHits { total: 0, hits: 0 };
+    for (index, zone) in structure.zones.iter().enumerate() {
+        for &number in &zone.fixed {
+            count.total += 1;
+            let hit = if index == 0 {
+                draw.main.contains(&number)
+                    || (draw.game == Game::Qlc && draw.special == Some(number))
+            } else {
+                draw.extra.contains(&number)
+            };
+            count.hits += usize::from(hit);
+        }
+    }
+    (count.total > 0).then_some(count)
+}
+
 pub fn diagnose(plan: &Plan, draw: &Draw, structure: &TicketStructure) -> Vec<Diagnosis> {
     let included = |zone: &NumberZone, n: &u8| zone.fixed.contains(n) || zone.pool.contains(n);
     if matches!(structure.kind, StructureKind::Positions) {
@@ -851,6 +875,85 @@ pub(super) fn pool_note(plan: &Plan, index: usize, number: u8) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn banker_hits_respect_zones_and_the_qlc_special_number() -> anyhow::Result<()> {
+        let zone = |fixed| NumberZone {
+            label: String::new(),
+            fixed,
+            pool: vec![],
+            take: 1,
+        };
+        let mut structure = TicketStructure {
+            kind: StructureKind::Sets,
+            label: String::new(),
+            zones: vec![zone(vec![1, 2]), zone(vec![3])],
+        };
+        let mut draw = Draw {
+            game: Game::Dlt,
+            issue: "26145".into(),
+            date: "2026-12-19".parse()?,
+            main: vec![3, 4, 5, 6, 7],
+            extra: vec![1, 2],
+            special: None,
+            pool: None,
+            source: "fixture".into(),
+            prizes: Default::default(),
+        };
+        assert_eq!(
+            banker_hits(&structure, &draw),
+            Some(BankerHits { total: 3, hits: 0 })
+        );
+        draw.extra = vec![1, 3];
+        assert_eq!(banker_hits(&structure, &draw).unwrap().hits, 1);
+        structure.zones.pop();
+        draw.game = Game::Qlc;
+        draw.main.extend([8, 9]);
+        draw.extra.clear();
+        draw.special = Some(2);
+        assert_eq!(
+            banker_hits(&structure, &draw),
+            Some(BankerHits { total: 2, hits: 1 })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reference_ties_are_seeded_after_frequency_and_first_appearance() -> anyhow::Result<()> {
+        let request = Request {
+            game: Game::Kl8,
+            issue: "2026340",
+            play: "pick4",
+            count: 8,
+            role: Role::Primary,
+            sample: 0,
+            history: &[],
+        };
+        let mut plan = reference_plan(&request)?;
+        plan.tickets = vec![
+            Ticket::new(vec![1, 2, 3, 4], vec![]),
+            Ticket::new(vec![4, 5, 6, 7], vec![]),
+        ];
+        let spec = set("号码", Field::Main, 80, 4, 5, 2);
+        let order = |issue: &str| {
+            sizing::adaptive::pool_order(&Request { issue, ..request }, &plan, &spec, true)
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect::<Vec<_>>()
+        };
+        let mut seconds = BTreeSet::new();
+        for n in 1..=20 {
+            let issue = Game::Kl8.issue_for(2026, n);
+            let picks = order(&issue);
+            assert_eq!(picks, order(&issue));
+            assert_eq!(picks[0], 4);
+            assert!(picks[1..4].iter().all(|n| *n <= 3));
+            assert!(picks[4..].iter().all(|n| *n >= 5));
+            seconds.insert(picks[1]);
+        }
+        assert_eq!(seconds, BTreeSet::from([1, 2, 3]));
+        Ok(())
+    }
 
     #[test]
     fn all_structured_forms_expand_unique_and_equal_cost_tickets() -> anyhow::Result<()> {

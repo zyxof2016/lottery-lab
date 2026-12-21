@@ -556,6 +556,12 @@ impl Diagnosis {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct BankerHits {
+    pub total: usize,
+    pub hits: usize,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanResult {
@@ -569,6 +575,8 @@ pub struct PlanResult {
     pub extra_budget: bool,
     pub prize: Option<Money>,
     pub wins: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bankers: Option<BankerHits>,
     pub best_main: usize,
     pub best_extra: usize,
     pub covered_main: usize,

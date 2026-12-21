@@ -1,5 +1,7 @@
 use crate::{
-    domain::{Archive, Capture, Draw, Form, Game, Issue, Money, PlanResult, Role, digest},
+    domain::{
+        Archive, Capture, Draw, Form, Game, Issue, Money, PlanResult, Role, TicketStructure, digest,
+    },
     games,
 };
 use chrono::{DateTime, Utc};
@@ -316,7 +318,46 @@ impl Store {
             params![game.code(), limit, play, form.code(), cost],
             |row| Ok((from_db(row.get(0)?, 0)?, from_db(row.get(1)?, 1)?)),
         )?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut rows: Vec<(Draw, Vec<PlanResult>)> = rows.collect::<Result<_, _>>()?;
+        if form.is_dantuo() {
+            // Older settlements lack banker counts. Read only the corresponding
+            // frozen structures, excluding plans padded with independent lines.
+            let mut shapes = self.0.prepare(
+                "SELECT json_extract(p.value, '$.role'), json_extract(p.value, '$.version'),
+                        json_extract(p.value, '$.structure')
+                 FROM archives a, json_each(a.payload, '$.plans') p
+                 WHERE a.game = ?1 AND a.issue = ?2
+                    AND json_extract(p.value, '$.play') = ?3
+                    AND json_extract(p.value, '$.form') = ?4
+                    AND json_extract(p.value, '$.cost') = ?5
+                    AND json_extract(p.value, '$.baseCount') IS NULL
+                    AND json_extract(p.value, '$.structure') IS NOT NULL",
+            )?;
+            for (draw, results) in &mut rows {
+                let Some(missing) = results.iter().find(|r| r.bankers.is_none()) else {
+                    continue;
+                };
+                let mut plans = shapes.query(params![
+                    game.code(),
+                    draw.issue,
+                    play,
+                    form.code(),
+                    missing.cost
+                ])?;
+                while let Some(row) = plans.next()? {
+                    let role: String = row.get(0)?;
+                    let version: String = row.get(1)?;
+                    if let Some(r) = results
+                        .iter_mut()
+                        .find(|r| r.role.code() == role && r.version == version)
+                    {
+                        let structure: TicketStructure = from_db(row.get(2)?, 2)?;
+                        r.bankers = games::forms::banker_hits(&structure, draw);
+                    }
+                }
+            }
+        }
+        Ok(rows)
     }
 
     pub fn draw(&self, game: Game, issue: &str) -> anyhow::Result<Option<RecordedDraw>> {
@@ -430,6 +471,58 @@ mod tests {
             source: "fixture".into(),
             pool: None,
         }
+    }
+
+    #[test]
+    fn missing_banker_hits_use_frozen_numbers_and_ignore_split_tickets() -> anyhow::Result<()> {
+        let mut store = Store::in_memory()?;
+        let prior = draw("2026137", "2026-11-29", 7);
+        let result = draw("2026138", "2026-12-01", 8);
+        let issue = Issue::new(Game::Ssq, result.issue.clone(), result.date);
+        let mut plan = games::forms::generate_form(
+            &Request {
+                game: Game::Ssq,
+                issue: &issue.issue,
+                play: "standard",
+                count: 8,
+                role: Role::Primary,
+                sample: 0,
+                history: std::slice::from_ref(&prior),
+            },
+            Form::Dantuo,
+        )?;
+        plan.version = "archived-version".into();
+        let expected = games::forms::banker_hits(plan.structure.as_ref().unwrap(), &result);
+        let mut split = plan.clone();
+        split.role = Role::Challenger;
+        split.base_count = Some(split.tickets.len() - 1);
+        store.ingest(&[prior], issue.freeze_at)?;
+        assert!(store.freeze(
+            Capture {
+                issue: issue.clone(),
+                frozen_at: issue.freeze_at,
+                input_issue: "2026137".into(),
+                input_digest: "fixture".into(),
+                input_revisions: Default::default(),
+                rule_version: "fixture".into(),
+                plans: vec![plan, split],
+            },
+            issue.freeze_at
+        )?);
+        store.ingest(&[result], issue.draw_at)?;
+        store.0.execute(
+            "UPDATE settlements SET payload=json_remove(payload, '$[0].bankers')",
+            [],
+        )?;
+        let (_, rows) = store
+            .archive_results(Game::Ssq, "standard", Form::Dantuo, None, 1)?
+            .pop()
+            .unwrap();
+        assert_eq!(rows[0].bankers, expected);
+        assert!(rows[1].bankers.is_none());
+        let original = store.archive(Game::Ssq, &issue.issue)?.unwrap();
+        assert!(original.results[0].bankers.is_none());
+        Ok(())
     }
 
     #[test]

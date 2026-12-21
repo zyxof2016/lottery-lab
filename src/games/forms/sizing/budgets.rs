@@ -301,6 +301,12 @@ mod tests {
             pool: None,
         };
         draw.validate()?;
+        let bankers = forms::banker_hits(plan.structure.as_ref().unwrap(), &draw).unwrap();
+        assert_eq!(bankers.hits, 0);
+        assert_eq!(
+            bankers.total,
+            zones.iter().map(|zone| zone.fixed.len()).sum::<usize>()
+        );
         let result = crate::games::settle_ticket(game, &plan.play, &plan.tickets[0], &draw);
         assert!(
             result.grade.is_some() && result.main + result.extra > 0,
@@ -453,11 +459,11 @@ mod tests {
         for (role, version) in [
             (
                 Role::Primary,
-                "kl8-coverage-sample-ties-v1-multiple-pool-v2",
+                "kl8-coverage-sample-ties-v1-multiple-seeded-pool-v2",
             ),
             (
                 Role::Challenger,
-                "kl8-pairs-sample-ties-v1-multiple-pool-v2",
+                "kl8-pairs-sample-ties-v1-multiple-seeded-pool-v2",
             ),
         ] {
             let request = Request {
@@ -475,13 +481,9 @@ mod tests {
                 .rng("exposure")
                 .sample(&(1..=80).collect::<Vec<_>>(), 3);
             let picks = &plan.trace.pool_evidence[0].picks;
-            assert_eq!(
-                picks[..3]
-                    .iter()
-                    .map(|pick| pick.number)
-                    .collect::<Vec<_>>(),
-                first_candidate
-            );
+            let mut first: Vec<_> = picks[..3].iter().map(|pick| pick.number).collect();
+            first.sort_unstable();
+            assert_eq!(first, first_candidate);
             assert!(
                 picks[..3]
                     .iter()

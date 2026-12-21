@@ -134,6 +134,7 @@ export type ArchiveDetail = {
 }
 export type ReplayDetail = { tier?: Tier; inputIssue: string; draw: Draw; plan: Plan; result: PlanResult; guide: PrizeGuide }
 export type ComparisonValue = {
+  bankers?: { total: number; hits: number }
   retention?: Retention<ComparisonValue>
   lowerWins?: number
   lowerPrize?: number
@@ -184,6 +185,7 @@ export type Comparison = {
     draws: number
     winIssues: number
     positiveWinIssues: number
+    bankers?: { draws: number; missed: number; positiveWins: number; zeroOnlyWins: number; breakEven: number }
     breakEvenIssues: number
     largestPeriodPrize: { issue: string; prize: number } | null
     largestTicketPrize: { issue: string; prize: number } | null

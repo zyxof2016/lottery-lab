@@ -1,4 +1,4 @@
-use super::settle_ticket;
+use super::{dlt, qxc, settle_ticket};
 use crate::domain::{Diagnosis, Draw, Game, Plan, Role};
 
 pub fn legacy_order(game: Game, plan: &Plan) -> Vec<String> {
@@ -79,7 +79,15 @@ pub fn single_order(game: Game, play: &str, role: Role, version: &str) -> Vec<St
             } else {
                 "依次比较与任一已选注的最大重叠数少、前区新号码对数多、前后区新增搭配数多。"
             },
-            "两区重叠分别计数再相加。前区号码对从同一注的前区任选两球，前后区搭配各取一球。全同分时前区再后区逐号比较，较大的组合优先。",
+            "两区重叠分别计数再相加。前区号码对从同一注的前区任选两球，前后区搭配各取一球。",
+            if matches!(
+                version,
+                dlt::OVERLAP | dlt::OVERLAP_ADD | dlt::JOINT | dlt::JOINT_ADD
+            ) {
+                "全同分时，优先取按期次种子最先抽到的候选。"
+            } else {
+                "全同分时前区再后区逐号比较，较大的组合优先。"
+            },
         ],
         Game::Fc3d => &[
             "枚举本玩法全部合法组合。直选按位，组选按数字及重复次数。",
@@ -136,7 +144,11 @@ pub fn single_order(game: Game, play: &str, role: Role, version: &str) -> Vec<St
             } else {
                 "依次比较末位使用次数少、与任一已选注的前六位最大同位重复少、前六位新增的同位数字多。"
             },
-            "全同分先比较前六位，再比较第七位，逐位较大的组合优先。",
+            if matches!(version, qxc::FRONT | qxc::LAST) {
+                "全同分时，优先取按期次种子最先抽到的候选。"
+            } else {
+                "全同分先比较前六位，再比较第七位，逐位较大的组合优先。"
+            },
         ],
         Game::Qlc => &[
             if challenger {

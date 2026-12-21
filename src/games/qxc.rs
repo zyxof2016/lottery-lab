@@ -1,6 +1,9 @@
 use super::{Request, baseline, digit_hits, position_diagnoses};
 use crate::domain::{Diagnosis, Draw, Outcome, Plan, Role, Ticket, Trace, amount};
-use std::collections::BTreeSet;
+use std::{cmp::Reverse, collections::BTreeSet};
+
+pub(super) const FRONT: &str = "front-coverage-sample-ties-v1";
+pub(super) const LAST: &str = "last-spread-sample-ties-v1";
 
 pub fn generate(request: &Request<'_>) -> Plan {
     let sample = |rng: &mut super::Random| {
@@ -14,7 +17,11 @@ pub fn generate(request: &Request<'_>) -> Plan {
     }
 
     let mut rng = request.rng("last-position");
-    let candidates: BTreeSet<_> = (0..480).map(|_| sample(&mut rng)).collect();
+    let mut seen = BTreeSet::new();
+    let candidates: Vec<_> = (0..480)
+        .map(|_| sample(&mut rng))
+        .filter(|ticket| seen.insert(ticket.clone()))
+        .collect();
     let challenger = request.role == Role::Challenger;
     let mut end_uses = [0_usize; 15];
     let mut digit_uses = [[0_usize; 10]; 6];
@@ -44,7 +51,7 @@ pub fn generate(request: &Request<'_>) -> Plan {
                 };
                 (ticket, score, new_positions, overlap)
             })
-            .max_by_key(|(_, score, _, _)| *score)
+            .min_by_key(|(_, score, _, _)| Reverse(*score))
             .unwrap();
         let end = ticket.extra[0];
         let uses = end_uses[end as usize];
@@ -61,11 +68,7 @@ pub fn generate(request: &Request<'_>) -> Plan {
         } else {
             "末位分散"
         },
-        if challenger {
-            "front-coverage-v1"
-        } else {
-            "last-spread-v1"
-        },
+        if challenger { FRONT } else { LAST },
         tickets,
         vec![
             format!(
@@ -81,7 +84,7 @@ pub fn generate(request: &Request<'_>) -> Plan {
         reasons,
         Trace {
             candidate_count: Some(candidates.len()),
-            sampled: candidates.into_iter().collect(),
+            sampled: candidates,
             ..Trace::default()
         },
     )

@@ -174,32 +174,68 @@ fn gap(plan: &Plan, spec: &ZoneSpec) -> usize {
         return 0;
     }
     let boundary = spec.fixed;
-    let scores = rank(plan, spec);
-    scores[boundary - 1].1 - scores[boundary].1
+    let mut scores = references(plan, spec);
+    scores.sort_unstable_by_key(|item| Reverse(item.count));
+    scores[boundary - 1].count - scores[boundary].count
 }
 
-pub(in crate::games::forms) fn rank(plan: &Plan, spec: &ZoneSpec) -> Vec<(u8, usize)> {
-    let mut ranks: Vec<_> = (spec.min..=spec.max)
-        .map(|number| {
-            let mut first = plan.tickets.len();
-            let mut count = 0;
-            for (index, ticket) in plan.tickets.iter().enumerate() {
-                let values = match spec.field {
-                    Field::Main => ticket.main.as_slice(),
-                    Field::Extra => ticket.extra.as_slice(),
-                    Field::Position(index) => &ticket.main[index..=index],
-                };
-                if values.contains(&number) {
-                    first = first.min(index);
-                    count += 1;
-                }
-            }
-            (number, count, first)
+struct Reference {
+    number: u8,
+    count: usize,
+    first: usize,
+}
+
+fn references(plan: &Plan, spec: &ZoneSpec) -> Vec<Reference> {
+    let mut refs: Vec<_> = (spec.min..=spec.max)
+        .map(|number| Reference {
+            number,
+            count: 0,
+            first: plan.tickets.len(),
         })
         .collect();
-    ranks.sort_by_key(|&(number, count, first)| (Reverse(count), first, number));
-    ranks
+    for (index, ticket) in plan.tickets.iter().enumerate() {
+        let numbers = match spec.field {
+            Field::Main => &ticket.main,
+            Field::Extra => &ticket.extra,
+            Field::Position(_) => unreachable!("only set games rank reference numbers"),
+        };
+        for &n in numbers {
+            let entry = &mut refs[usize::from(n - spec.min)];
+            entry.first = entry.first.min(index);
+            entry.count += 1;
+        }
+    }
+    refs.retain(|entry| entry.count > 0);
+    refs
+}
+
+// Reference tickets are sorted for display. Their numeric order must not
+// decide which tied numbers make a partial pool or become bankers.
+pub(in crate::games::forms) fn pool_order(
+    request: &Request<'_>,
+    plan: &Plan,
+    spec: &ZoneSpec,
+    automatic: bool,
+) -> Vec<(u8, String)> {
+    let mut entries = references(plan, spec);
+    let mut rng = request.rng(spec.label);
+    let ties: Vec<_> = (spec.min..=spec.max).map(|_| rng.next()).collect();
+    let order = |entry: &Reference| (entry.first, ties[usize::from(entry.number - spec.min)]);
+    let bankers = if automatic { spec.fixed } else { 0 };
+    if bankers > 0 {
+        entries.sort_by_key(|entry| (Reverse(entry.count), order(entry)));
+    }
+    entries[bankers..].sort_by_key(order);
+    entries
         .into_iter()
-        .map(|(number, count, _)| (number, count))
+        .enumerate()
+        .map(|(i, entry)| {
+            let source = if i < bankers {
+                format!("按胆码频次排序，{} 注策略参考票包含该号码", entry.count)
+            } else {
+                format!("首次出现在策略参考第 {} 注", entry.first + 1)
+            };
+            (entry.number, source)
+        })
         .collect()
 }

@@ -198,6 +198,7 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
     navigate('review', game, filterSearch(search, { issue, cost: budget?.cost }))
   }
   const [winsOnly, setWinsOnly] = useState(false)
+  const [missedRole, setMissedRole] = useState<Role | ''>('')
   const archiveCount = overview?.archiveCount
   const [initialHistory, setInitialHistory] = useState<boolean>()
   useEffect(() => {
@@ -208,6 +209,7 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
   const limit = limits.find(n => n === Number(params.get('limit'))) ?? (historical ? 50 : 20)
   function change(changes: Record<string, string | number | undefined>) {
     setWinsOnly(false)
+    setMissedRole('')
     navigate('review', game, filterSearch(search, { issue: undefined, historical: String(historical), ...changes }))
   }
   const forms = formOptions(overview, play)
@@ -225,7 +227,14 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
   if (budget) query.set('cost', String(budget.cost))
   const comparison = useRemote<Comparison>(!loadingScope && (form === 'single' || budget) ? '/api/compare?' + query : null, version)
   const result = comparison.data
-  const winningRows = result?.rows.filter(row => row.results.some(item => item.wins > 0 || item.retention?.alternative?.wins)) ?? []
+  const rows = result?.rows ?? []
+  const winningRows = rows.filter(row => row.results.some(item => item.wins > 0 || item.retention?.alternative?.wins))
+  const hasBankers = rows.some(row => row.results.some(item => item.bankers))
+  const visibleRows = hasBankers && missedRole
+    ? rows.filter(row => row.results.some(item =>
+      item.role === missedRole && item.bankers?.hits === 0 && (!winsOnly || item.wins > 0)))
+    : winsOnly ? winningRows : rows
+  const zeroPrize = game === 'kl8' && Number(play.slice(4)) >= 7
   const loading = loadingScope || budgets.loading || comparison.loading
   const error = budgets.error || comparison.error || (form !== 'single' && budgets.data && !budget ? '当前票型没有此成本档。' : null)
 
@@ -253,7 +262,7 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
     result && result.rows.length > 0 ? <>
       {historical && replayIssue && !result.rows.some(row => row.issue === replayIssue) &&
         <p className="hint">第 {replayIssue} 期不在可回放范围内，请查看冻结档案。</p>}
-      <TierReview comparison={result} showPositive={game === 'kl8' && Number(play.slice(4)) >= 7} />
+      <TierReview comparison={result} showPositive={zeroPrize} />
       {historical && result.validation && <ReplayValidationPanel validation={result.validation} />}
       <section className="panel comparison-summary">
         <PanelHeading title={historical ? '逐期票组汇总' : '真实留档对照'} meta={'共同期次 ' + result.rows.length + ' 期 · 奖额完整 ' + result.qualified + ' 期 · 每套每期 ' + money(result.rows[0].results[0].cost) + ' / ' + result.rows[0].results[0].ticketCount + ' 注'}
@@ -263,7 +272,15 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
           <span>累计模拟净额 · {metric.winIssues}/{metric.draws} 期见奖</span>
           <dl><div><dt>成本</dt><dd>{money(metric.cost)}</dd></div><div><dt>奖金</dt><dd>{money(metric.prize)}</dd></div>
             <div><dt>回本期数</dt><dd>{metric.breakEvenIssues}/{metric.draws}</dd></div>
-            {game === 'kl8' && Number(play.slice(4)) >= 7 && <div><dt>有正向命中奖的期数</dt><dd>{metric.positiveWinIssues}/{metric.draws}</dd></div>}
+            {zeroPrize && <div><dt>有正向命中奖的期数</dt><dd>{metric.positiveWinIssues}/{metric.draws}</dd></div>}
+            {metric.bankers && <>
+              <div><dt>胆码全未中</dt><dd>{metric.bankers.missed}/{metric.bankers.draws} 期</dd></div>
+              {metric.bankers.missed > 0 && <>
+                <div><dt>{zeroPrize ? '其中有正向命中奖' : '其中见奖'}</dt><dd>{metric.bankers.positiveWins} 期</dd></div>
+                {zeroPrize && <div><dt>其中仅中零命奖</dt><dd>{metric.bankers.zeroOnlyWins} 期</dd></div>}
+                <div><dt>其中回本</dt><dd>{metric.bankers.breakEven} 期</dd></div>
+              </>}
+            </>}
             {metric.largestPeriodPrize && <div><dt>单期最高奖金 · {metric.largestPeriodPrize.issue}</dt><dd>{money(metric.largestPeriodPrize.prize)}</dd></div>}
             {metric.largestTicketPrize && <div><dt>单注最高奖金 · {metric.largestTicketPrize.issue}</dt><dd>{money(metric.largestTicketPrize.prize)}</dd></div>}
             {!historical && metric.pairedMeanDelta != null && <div><dt>每期较随机净额差</dt><dd>{money(metric.pairedMeanDelta)}</dd></div>}
@@ -275,9 +292,19 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
       <section className="panel data-panel">
         <PanelHeading title="逐期对照" meta={'任一策略见奖 ' + winningRows.length + ' / ' + result.rows.length + ' 期'}
           action={<label className="trend-checkbox"><input type="checkbox" checked={winsOnly}
-            onChange={event => { setWinsOnly(event.target.checked); setReplayIssue(undefined) }} />只看见奖期</label>} />
+            onChange={event => { setWinsOnly(event.target.checked); setReplayIssue(undefined) }} />{hasBankers && missedRole ? '只看该策略见奖期' : '只看见奖期'}</label>} />
+        {hasBankers && <div className="archive-setting">
+          <label><span>胆码命中筛选</span><select aria-label="胆码命中筛选" value={missedRole} onChange={event => {
+            setMissedRole(event.target.value as Role | '')
+            setReplayIssue(undefined)
+          }}>
+            <option value="">全部期次</option>
+            {roles.map(role => <option key={role} value={role}>{roleLabels[role]}胆码全未中</option>)}
+          </select></label>
+          <span className="hint">显示 {visibleRows.length} 期，筛选仅影响逐期对照。{game === 'qlc' && '特别号码计入胆码命中。'}</span>
+        </div>}
         <div className="table-wrap issue-comparison"><table className="comparison-table"><thead><tr><th>期号 / 日期</th>{roles.map(role => <th key={role}>{roleLabels[role]}净额</th>)}<th>{historical ? '明细' : '档案'}</th></tr></thead><tbody>{
-          [...(winsOnly ? winningRows : result.rows)].reverse().map(row => <tr key={row.issue}>
+          [...visibleRows].reverse().map(row => <tr key={row.issue}>
             <td><strong>{row.issue}</strong><small>{row.date}</small></td>
             {roles.map(role => <OutcomeCell key={role} game={game} value={row.results.find(item => item.role === role)} />)}
             <td>{historical ? <button type="button" className="text-button" aria-expanded={replayIssue === row.issue}
@@ -285,7 +312,7 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
               <button type="button" className="text-button" onClick={() => navigate('archives', game, archiveTarget(row.issue))}>查看档案</button>}</td>
           </tr>)
         }</tbody></table></div>
-        {winsOnly && !winningRows.length && <p className="hint">当前范围内各组均未见奖。</p>}
+        {!visibleRows.length && <p className="hint">当前范围内没有符合筛选条件的期次。</p>}
       </section>
       {historical && replayIssue && (!preferredCost || preferredBudget) && result.rows.some(row => row.issue === replayIssue) &&
         <ReplayInspection key={game + '/' + replayIssue} game={game} issue={replayIssue} play={play} form={form} budget={budget} limit={limit} version={version}
@@ -306,6 +333,7 @@ function OutcomeCell({ game, value }: { game: Game; value?: ComparisonValue }) {
   return <td className={value.wins ? 'award-cell' : undefined}>
     {value.prize == null ? '待公布' : money(value.prize - value.cost)}
     <small>{value.wins ? value.wins + ' 注见奖' : '单注最高 ' + hits}</small>
+    {value.bankers && <small>胆码 {value.bankers.hits}/{value.bankers.total}{value.wins > 0 && !value.positiveWins && ' · 仅零命奖'}</small>}
     {value.retention?.alternative && <small className="retained-net">{value.retention.independentKept != null ? '独立对照' : '保留组合'} {value.retention.alternative.prize == null
       ? '待公布' : money(value.retention.alternative.prize - value.cost)}</small>}
   </td>

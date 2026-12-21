@@ -1,5 +1,5 @@
 use crate::{
-    domain::{Capture, Draw, Form, Game, Issue, Money, Plan, PlanResult, Role, digest},
+    domain::{BankerHits, Capture, Draw, Form, Game, Issue, Money, Plan, PlanResult, Role, digest},
     games::{
         self, ARCHIVE_TICKETS, Request,
         forms::sizing::{
@@ -729,6 +729,8 @@ impl ComparisonRow {
 #[serde(rename_all = "camelCase")]
 struct ComparisonValue {
     #[serde(skip_serializing_if = "Option::is_none")]
+    bankers: Option<BankerHits>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     lower_wins: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     lower_prize: Option<Money>,
@@ -749,6 +751,7 @@ struct ComparisonValue {
 impl From<PlanResult> for ComparisonValue {
     fn from(result: PlanResult) -> Self {
         Self {
+            bankers: result.bankers,
             lower_wins: result.lower_wins,
             lower_prize: result.lower_prize,
             retention: result.retention.map(|pair| crate::domain::Retention {
@@ -788,6 +791,8 @@ struct ComparisonMetrics {
     draws: usize,
     win_issues: usize,
     positive_win_issues: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bankers: Option<BankerMetrics>,
     break_even_issues: usize,
     largest_period_prize: Option<PrizePeak>,
     largest_ticket_prize: Option<PrizePeak>,
@@ -795,6 +800,33 @@ struct ComparisonMetrics {
     prize: u64,
     paired_mean_delta: Option<f64>,
     paired_interval: Option<[f64; 2]>,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BankerMetrics {
+    draws: usize,
+    missed: usize,
+    positive_wins: usize,
+    zero_only_wins: usize,
+    break_even: usize,
+}
+
+fn banker_metrics(values: &[&ComparisonValue]) -> Option<BankerMetrics> {
+    let mut totals = BankerMetrics::default();
+    for value in values {
+        let Some(bankers) = value.bankers else {
+            continue;
+        };
+        totals.draws += 1;
+        if bankers.hits == 0 {
+            totals.missed += 1;
+            totals.positive_wins += usize::from(value.positive_wins > 0);
+            totals.zero_only_wins += usize::from(value.wins > 0 && value.positive_wins == 0);
+            totals.break_even += usize::from(value.prize.is_some_and(|n| n >= value.cost));
+        }
+    }
+    (totals.draws > 0).then_some(totals)
 }
 
 #[derive(Serialize)]
@@ -840,6 +872,7 @@ fn summarize(rows: &[ComparisonRow]) -> Vec<ComparisonMetrics> {
             };
             ComparisonMetrics {
                 role,
+                bankers: banker_metrics(&values),
                 version: values[0].version.clone(),
                 draws,
                 cost: values.iter().map(|value| value.cost).sum(),
@@ -890,6 +923,59 @@ mod tests {
             sync_lock: tokio::sync::Mutex::new(()),
             comparisons: Mutex::default(),
         })
+    }
+
+    #[test]
+    fn banker_misses_separate_zero_only_prizes_from_positive_hits() -> anyhow::Result<()> {
+        let request = Request {
+            game: Game::Kl8,
+            issue: "2026340",
+            play: "pick7",
+            count: ARCHIVE_TICKETS,
+            role: Role::Primary,
+            sample: 0,
+            history: &[],
+        };
+        let plan = games::forms::generate_form(&request, Form::Dantuo)?;
+        let zone = &plan.structure.as_ref().unwrap().zones[0];
+        let settle = |mut main: Vec<u8>| {
+            main.extend(
+                (1..=80)
+                    .filter(|n| !zone.fixed.contains(n) && !zone.pool.contains(n))
+                    .take(20 - main.len()),
+            );
+            main.sort_unstable();
+            let draw = Draw {
+                game: request.game,
+                issue: request.issue.into(),
+                date: "2026-12-20".parse().unwrap(),
+                main,
+                extra: vec![],
+                special: None,
+                pool: None,
+                source: "fixture".into(),
+                prizes: [("x7z0".into(), 200), ("x7z4".into(), 2000)]
+                    .into_iter()
+                    .collect(),
+            };
+            draw.validate().unwrap();
+            ComparisonValue::from(games::settle(draw.game, &plan, &draw))
+        };
+        let zero_only = settle(vec![]);
+        let positive = settle(zone.pool[..4].to_vec());
+        let no_prize = settle(zone.pool[..2].to_vec());
+        let hit = settle(zone.fixed.clone());
+        let metrics = banker_metrics(&[&zero_only, &positive, &no_prize, &hit]).unwrap();
+        assert_eq!((metrics.draws, metrics.missed), (4, 3));
+        assert_eq!(
+            (
+                metrics.positive_wins,
+                metrics.zero_only_wins,
+                metrics.break_even
+            ),
+            (1, 1, 2)
+        );
+        Ok(())
     }
 
     #[test]

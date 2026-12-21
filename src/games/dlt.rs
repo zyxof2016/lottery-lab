@@ -1,6 +1,14 @@
 use super::{Request, add_spread_diagnosis, baseline, combinations, overlap, uncovered};
 use crate::domain::{Diagnosis, Draw, Game, Outcome, Plan, Role, Ticket, Trace, amount};
-use std::collections::{BTreeSet, HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeSet, HashSet},
+};
+
+pub(super) const OVERLAP: &str = "overlap-sample-ties-v1";
+pub(super) const OVERLAP_ADD: &str = "overlap-add-sample-ties-v1";
+pub(super) const JOINT: &str = "joint-sample-ties-v1";
+pub(super) const JOINT_ADD: &str = "joint-add-sample-ties-v1";
 
 pub fn generate(request: &Request<'_>) -> Plan {
     let front: Vec<_> = (1..=35).collect();
@@ -17,8 +25,10 @@ pub fn generate(request: &Request<'_>) -> Plan {
     }
 
     let mut rng = request.rng("joint-zones");
-    let candidates: BTreeSet<_> = (0..512)
+    let mut seen = BTreeSet::new();
+    let candidates: Vec<_> = (0..512)
         .map(|_| Ticket::new(rng.sample(&front, 5), rng.sample(&back, 2)))
+        .filter(|ticket| seen.insert(ticket.clone()))
         .collect();
     let challenger = request.role == Role::Challenger;
     let mut tickets: Vec<Ticket> = Vec::new();
@@ -55,7 +65,7 @@ pub fn generate(request: &Request<'_>) -> Plan {
                 };
                 (ticket, score, new_pairs, new_pairings, worst_overlap)
             })
-            .max_by_key(|(_, score, _, _, _)| *score)
+            .min_by_key(|(_, score, _, _, _)| Reverse(*score))
             .unwrap();
         combinations_seen.extend(combinations(&candidate.main, 2));
         pairings_seen.extend(
@@ -78,10 +88,10 @@ pub fn generate(request: &Request<'_>) -> Plan {
             "双区低重叠"
         },
         match (challenger, added) {
-            (true, true) => "joint-v2",
-            (true, false) => "joint-v1",
-            (false, true) => "overlap-v2",
-            (false, false) => "overlap-v1",
+            (true, true) => JOINT_ADD,
+            (true, false) => JOINT,
+            (false, true) => OVERLAP_ADD,
+            (false, false) => OVERLAP,
         },
         tickets,
         vec![
@@ -95,7 +105,7 @@ pub fn generate(request: &Request<'_>) -> Plan {
         reasons,
         Trace {
             candidate_count: Some(size),
-            sampled: candidates.into_iter().collect(),
+            sampled: candidates,
             ..Trace::default()
         },
     )
