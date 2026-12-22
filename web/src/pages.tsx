@@ -165,6 +165,8 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
   const preview = resource.data
   const plan = preview?.plan
   const bestMean = plan?.trace.expectedBestMain
+  const overlap = plan?.trace.reverseOverlap
+  const poolSize = plan?.structure?.zones[0].pool.length
   const betterLower = bestMean != null && budget && !preview?.frozen && !custom
     ? budgets.data?.filter(item => item.cost < budget.cost && (item.expectedBestMain ?? 0) > bestMean)
       .sort((a, b) => (b.expectedBestMain ?? 0) - (a.expectedBestMain ?? 0))[0]
@@ -216,7 +218,7 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
         <button type="button" className={custom ? 'active' : ''} aria-pressed={custom} onClick={() => update({ custom: 1 })}>自定义</button>
       </div></div>}
       {budget && budgets.data && <BudgetSelect byCount budgets={budgets.data} budget={budget} onChange={cost => update({ cost })} />}
-      <label><span>策略</span><select value={role} aria-label="策略" onChange={event => update({ role: event.target.value })}>{roles.map(item => <option value={item} key={item}>{roleLabels[item]}</option>)}</select></label>
+      <label><span>策略</span><select value={role} aria-label="策略" onChange={event => update({ role: event.target.value })}>{roles.map(item => <option value={item} key={item}>{overlap != null && item === 'challenger' ? '实验策略 · 反选' : roleLabels[item]}</option>)}</select></label>
     </div>
     {exceedsAddLimit && <p className="hint"><Info size={16} />本档追加后为 {money(addedCost)}，超过单票 1,000 元上限。如需追加，请先选择 333 注以内的档位。</p>}
     {bankerNotice && !blocked && <p className="hint"><Info size={16} />{bankerNotice}</p>}
@@ -238,6 +240,15 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
           每期只看命中最多的一注。均值按 80 个号中随机开出 20 个计算，无法预测本期命中数。
           {betterLower && '同玩法的 ' + money(betterLower.cost) + ' 档单注最高均值更高，为 ' + betterLower.expectedBestMain?.toFixed(2) + ' 个。'}
         </span></p>}
+        {overlap != null && poolSize != null && role !== 'baseline' && <div className="reverse-choice">
+          <span>{poolSize === 80 ? '本档已选满 80 个号码，主策略和反选完全相同。'
+            : overlap ? '两组各选 ' + poolSize + ' 个号，至少重叠 ' + overlap + ' 个，已取最少重叠。'
+              : '主策略和反选各选 ' + poolSize + ' 个号，两组号码不重复。'}</span>
+          {poolSize !== 80 && <button type="button" className="text-button"
+            onClick={() => update({ role: role === 'primary' ? 'challenger' : 'primary' })}>
+            {role === 'primary' ? '查看同档反选' : '返回同档主策略'}
+          </button>}
+        </div>}
         <TierPanel game={game} tier={preview.tier} original={preview.plan} retained />
         {plan.form === 'single' && !!added.length && <p className="hint">包含同一期主策略前 {plan.tickets.length - added.length} 注，新增 {added.length} 注。</p>}
         {plan.structure && <StructureSummary structure={plan.structure} game={game} action={

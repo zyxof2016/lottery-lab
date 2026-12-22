@@ -370,7 +370,8 @@ fn generate_structured(
     let scored = matches!(request.game, Game::Fc3d | Game::Ssq) && request.role != Role::Baseline;
     let kl8 = request.game == Game::Kl8;
     let paired = kl8 && request.role != Role::Baseline;
-    let both_forms = paired && specs[0].fixed + specs[0].take >= 3;
+    let reverse_overlap =
+        (kl8 && form == Form::Multiple).then(|| (2 * specs[0].total).saturating_sub(80));
     let best_mean = kl8.then(|| kl8_pool::mean_best(specs[0]));
     let seeded_pool =
         kind == StructureKind::Sets && !scored && !kl8 && request.role != Role::Baseline;
@@ -405,7 +406,7 @@ fn generate_structured(
                 };
 
                 if paired {
-                    for (number, source) in kl8_pool::order(request, &plan, form, &spec) {
+                    for (number, source) in kl8_pool::order(request, &plan, form, &spec)? {
                         add(number, &source);
                     }
                 } else if seeded_pool {
@@ -464,14 +465,14 @@ fn generate_structured(
                 });
                 values.sort_unstable();
                 pool.sort_unstable();
-                NumberZone {
+                Ok(NumberZone {
                     label: spec.label.into(),
                     fixed: values,
                     pool,
                     take: spec.take,
-                }
+                })
             })
-            .collect()
+            .collect::<anyhow::Result<_>>()?
     };
     let structure = TicketStructure {
         label: label.into(),
@@ -537,6 +538,14 @@ fn generate_structured(
             });
         }
     }
+    if request.role == Role::Challenger
+        && let Some(overlap) = reverse_overlap
+    {
+        let size = structure.zones[0].pool.len();
+        reasons.push(format!(
+            "反选与同档主策略各选 {size} 个号码，重叠 {overlap} 个。两张票分别完整展开，成本相同。"
+        ));
+    }
     let ticket_reason = match kind {
         StructureKind::Positions => "从每个对应位置取一个数字，顺序与原位置一致。",
         StructureKind::Group3 => "选出的两个不同数字各轮流作为重号，形成两注组选3。",
@@ -582,17 +591,7 @@ fn generate_structured(
     plan.reasons = reasons;
     plan.ticket_reasons = vec![ticket_reason.into(); count];
     let mut order = match request.game {
-        Game::Kl8 => {
-            let mut steps = vec![kl8_pool::rule(request.role).into()];
-            if both_forms {
-                if request.role == Role::Primary {
-                    steps.push("为同玩法的所有复式规格留出号码，其余号码按 01 至 10、11 至 20 等八区分组，按期次打乱后分区轮选供胆拖使用。".into());
-                }
-                steps.push(kl8_pool::DIRECTION.into());
-            }
-            steps.push(ticket_reason.into());
-            steps
-        }
+        Game::Kl8 => kl8_pool::selection_order(request.role, form, ticket_reason),
         Game::Fc3d if scored => fc3d_pool::selection_order(request, automatic, ticket_reason),
         Game::Ssq if scored => ssq_pool::selection_order(request.role, automatic, ticket_reason),
         _ => selection_order(request.game, request.role, Some(ticket_reason)),
@@ -627,6 +626,7 @@ fn generate_structured(
         );
     }
     plan.trace = Trace {
+        reverse_overlap,
         expected_best_main: best_mean,
         selection_order: order,
         sample_size: plan.trace.sample_size,

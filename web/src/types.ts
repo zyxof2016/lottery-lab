@@ -77,7 +77,7 @@ export type Plan = {
   ticketReasons: string[]
   trace: {
     mainRanks?: Candidate[]; mainCutoff?: number; rankedCodes?: string[]; candidateCount?: number
-    expectedBestMain?: number; selectionOrder?: string[]; sampleSize?: number; referenceSum?: number
+    reverseOverlap?: number; expectedBestMain?: number; selectionOrder?: string[]; sampleSize?: number; referenceSum?: number
     digitScores?: { digitFrequency: number; sumBonus: number }[]
     positionScores?: { digit: number; score: number }[][]
     poolEvidence?: { label: string; picks: { number: number; banker: boolean; source: string }[] }[]

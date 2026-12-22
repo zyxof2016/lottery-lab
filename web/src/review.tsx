@@ -246,6 +246,11 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
       item.role === missedRole && item.bankers?.hits === 0 && (!winsOnly || item.wins > 0)))
     : winsOnly ? winningRows : rows
   const showCoverage = game === 'kl8' && form !== 'single'
+  const reverseRows = game === 'kl8' && form === 'multiple'
+    ? rows.filter(row => row.results.some(item => item.role === 'challenger' && item.version.startsWith('kl8-reverse-v1-')))
+    : []
+  const comparisonRole = (role: Role) => role === 'challenger' && reverseRows.length > 0 && reverseRows.length === rows.length
+    ? '反选实验' : roleLabels[role]
   const zeroPrize = game === 'kl8' && Number(play.slice(4)) >= 7
   const loading = loadingScope || budgets.loading || comparison.loading
   const error = budgets.error || comparison.error || (form !== 'single' && budgets.data && !budget ? '当前票型没有此成本档。' : null)
@@ -274,13 +279,14 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
     result && result.rows.length > 0 ? <>
       {historical && replayIssue && !result.rows.some(row => row.issue === replayIssue) &&
         <p className="hint">第 {replayIssue} 期不在可回放范围内，请查看冻结档案。</p>}
+      {!!reverseRows.length && <ReverseReview rows={reverseRows} excluded={rows.length - reverseRows.length} />}
       <TierReview comparison={result} showPositive={zeroPrize} />
       {historical && result.validation && <ReplayValidationPanel validation={result.validation} />}
       <section className="panel comparison-summary">
         <PanelHeading title={historical ? '逐期票组汇总' : '真实留档对照'} meta={'共同期次 ' + result.rows.length + ' 期 · 奖额完整 ' + result.qualified + ' 期 · 每套每期 ' + money(result.rows[0].results[0].cost) + ' / ' + result.rows[0].results[0].ticketCount + ' 注'}
           action={<span className="feature-icon"><FlaskConical size={20} /></span>} />
         {result.metrics.length > 0 ? <div className="compare-grid">{result.metrics.map(metric => <article className="metric-card" key={metric.role}>
-          <div className="metric-role"><i className={metric.role} />{roleLabels[metric.role]}</div><h3>{money(metric.prize - metric.cost)}</h3>
+          <div className="metric-role"><i className={metric.role} />{comparisonRole(metric.role)}</div><h3>{money(metric.prize - metric.cost)}</h3>
           <span>累计模拟净额 · {metric.winIssues}/{metric.draws} 期见奖</span>
           <dl><div><dt>成本</dt><dd>{money(metric.cost)}</dd></div><div><dt>奖金</dt><dd>{money(metric.prize)}</dd></div>
             <div><dt>回本期数</dt><dd>{metric.breakEvenIssues}/{metric.draws}</dd></div>
@@ -316,7 +322,7 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
           </select></label>
           <span className="hint">显示 {visibleRows.length} 期，筛选仅影响逐期对照。{game === 'qlc' && '特别号码计入胆码命中。'}</span>
         </div>}
-        <div className="table-wrap issue-comparison"><table className="comparison-table"><thead><tr><th>期号 / 日期</th>{roles.map(role => <th key={role}>{roleLabels[role]}净额</th>)}<th>{historical ? '明细' : '档案'}</th></tr></thead><tbody>{
+        <div className="table-wrap issue-comparison"><table className="comparison-table"><thead><tr><th>期号 / 日期</th>{roles.map(role => <th key={role}>{comparisonRole(role)}净额</th>)}<th>{historical ? '明细' : '档案'}</th></tr></thead><tbody>{
           [...visibleRows].reverse().map(row => <tr key={row.issue}>
             <td><strong>{row.issue}</strong><small>{row.date}</small></td>
             {roles.map(role => <OutcomeCell key={role} game={game} showCoverage={showCoverage} value={row.results.find(item => item.role === role)} />)}
@@ -337,6 +343,44 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
       {!historical && !blocked && !loading && !error && <div className="panel-tail centered"><button type="button" className="secondary" onClick={() => change({ historical: 'true' })}>查看历史回放</button></div>}
     </section>}
   </>
+}
+
+function ReverseReview({ rows, excluded }: { rows: Comparison['rows']; excluded: number }) {
+  // Compare only actual pairs of the new strategy. Prize publication does
+  // not affect number hits, and previous challenger versions stay separate.
+  const paired = rows.flatMap(row => {
+    const primary = row.results.find(item => item.role === 'primary')
+    const reverse = row.results.find(item => item.role === 'challenger')
+    const baseline = row.results.find(item => item.role === 'baseline')
+    if (!primary || !reverse || !baseline || primary.cost !== reverse.cost || primary.cost !== baseline.cost) return []
+    return [{ issue: row.issue, primary: primary.bestMain, reverse: reverse.bestMain, baseline: baseline.bestMain }]
+  })
+  if (!paired.length) return null
+  const period = (label: string, values: typeof paired) => {
+    const mean = (field: 'primary' | 'reverse' | 'baseline') =>
+      (values.reduce((sum, row) => sum + row[field], 0) / values.length).toFixed(2)
+    const more = values.filter(row => row.reverse > row.primary).length
+    const less = values.filter(row => row.reverse < row.primary).length
+    return <tr>
+      <th scope="row">{label} · {values.length} 期<small>{values[0].issue} 至 {values[values.length - 1].issue}</small></th>
+      <td>{mean('primary')}</td><td>{mean('reverse')}</td><td>{mean('baseline')}</td>
+      <td>{more} / {values.length - more - less} / {less}</td>
+    </tr>
+  }
+  const split = Math.floor(paired.length / 2)
+  return <section className="panel comparison-summary" aria-label="复式反选对照">
+    <PanelHeading title="复式反选对照" meta="每期取命中最多的一注 · 平均命中个数" />
+    <div className="table-wrap" tabIndex={0} role="region" aria-label="主策略与反选命中对比">
+      <table className="comparison-table validation-table reverse-table">
+        <thead><tr><th>期次</th><th>主策略</th><th>反选</th><th>随机</th><th>反选多中 / 平 / 少中</th></tr></thead>
+        <tbody>{period('全部', paired)}
+          {split > 0 && <>{period('前段', paired.slice(0, split))}{period('后段', paired.slice(split))}</>}
+        </tbody>
+      </table>
+    </div>
+    <div className="hint"><Info size={16} /><span>逐期比较同档主策略和反选的单注最高命中数，零命奖按命中 0 个计算。实验策略每期生成一张反选票，随机对照每期取一组。
+      {excluded > 0 && '另有 ' + excluded + ' 期使用旧版实验策略，未计入反选对照。'}短期领先无法预测下期结果。</span></div>
+  </section>
 }
 
 function CoverageStats({ rows, role, reference }: { rows: Comparison['rows']; role: Role; reference?: number }) {

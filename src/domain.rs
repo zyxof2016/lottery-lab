@@ -315,6 +315,8 @@ pub struct PoolEvidence {
 #[serde(rename_all = "camelCase")]
 pub struct Trace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverse_overlap: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_best_main: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub main_ranks: Vec<Candidate>,

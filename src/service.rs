@@ -1015,7 +1015,8 @@ mod tests {
     }
 
     #[test]
-    fn preview_freeze_and_replay_use_the_same_unsplit_banker_ticket() -> anyhow::Result<()> {
+    fn preview_freeze_and_replay_match_for_kl8_bankers_and_reverse_multiples() -> anyhow::Result<()>
+    {
         let lab = lab_fixture()?;
         let game = Game::Kl8;
         let history = (0..10)
@@ -1044,6 +1045,22 @@ mod tests {
                 PreviewSizing::Budget(&budget),
             )
         };
+        let multiple = budgets::list(game, "pick5", Form::Multiple)?.remove(1);
+        let reverse_preview = || {
+            lab.preview(
+                game,
+                "pick5",
+                Form::Multiple,
+                ARCHIVE_TICKETS,
+                Role::Challenger,
+                PreviewSizing::Budget(&multiple),
+            )
+        };
+        let reverse = reverse_preview()?.unwrap();
+        assert!(!reverse.frozen);
+        assert_eq!(reverse.plan.trace.reverse_overlap, Some(0));
+        assert!(reverse.plan.version.starts_with("kl8-reverse-v1-"));
+
         let live = preview()?.unwrap();
         assert!(!live.frozen);
         assert!(live.tier.is_some());
@@ -1060,6 +1077,10 @@ mod tests {
         let expected = serde_json::to_value(budget.resolve(&request)?.generate(&request)?)?;
         assert_eq!(serde_json::to_value(&live.plan)?, expected);
         lab.freeze_game(game, || next.freeze_at)?;
+        let reverse_frozen = reverse_preview()?.unwrap();
+        assert!(reverse_frozen.frozen);
+        assert_eq!(reverse_frozen.plan.tickets, reverse.plan.tickets);
+        assert_eq!(reverse_frozen.plan.trace.reverse_overlap, Some(0));
         let frozen = preview()?.unwrap();
         assert!(frozen.frozen);
         assert_eq!(serde_json::to_value(&frozen.plan)?, expected);
@@ -1099,6 +1120,24 @@ mod tests {
             form: Form::Dantuo,
             cost: Some(budget.option.cost),
         };
+        let replayed = lab
+            .replay(game, &next.issue, "pick5", &multiple, Role::Challenger, 10)?
+            .unwrap();
+        assert_eq!(replayed.plan.tickets, reverse.plan.tickets);
+        let paired = lab.compare(
+            game,
+            "pick5",
+            ReviewScope::Archived {
+                form: Form::Multiple,
+                cost: Some(multiple.option.cost),
+            },
+            10,
+        )?;
+        assert_eq!(
+            paired.rows[0].results[1].best_main,
+            replayed.result.best_main
+        );
+        assert_eq!(paired.rows[0].results[1].version, reverse.plan.version);
         let pending = lab.compare(game, "pick10", scope(), 10)?;
         assert!(pending.rows[0].results[0].prize.is_none());
         draw.prizes = (0..=10).map(|hits| (format!("x10z{hits}"), 300)).collect();

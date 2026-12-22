@@ -539,7 +539,7 @@ mod tests {
                 Role::Primary,
                 "kl8-coverage-sample-ties-v1-multiple-seeded-pool-v2",
             ),
-            (Role::Challenger, "kl8-bands-v1-multiple-pool-v2"),
+            (Role::Challenger, "kl8-reverse-v1-multiple-pool-v2"),
         ] {
             let request = Request {
                 game: Game::Kl8,

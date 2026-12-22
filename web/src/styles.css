@@ -396,6 +396,9 @@ select {
 .diagnosis-list li { display: grid; gap: 4px; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
 .diagnosis-list strong { color: #5946b4; font-size: 13px; }
 .diagnosis-list li span { color: var(--muted); }
+.reverse-choice { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 5px 12px; margin: 0 19px 12px; font-size: 13px; color: var(--muted); }
+.reverse-choice button { flex-shrink: 0; }
+.reverse-table td { font-variant-numeric: tabular-nums; }
 .comparison-summary { margin-bottom: 15px; padding-bottom: 5px; }
 .compare-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 4px 19px 13px; }
 .validation-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -499,6 +502,12 @@ th { color: var(--muted); background: #f8f8fc; font-size: 12px; }
   .draw-period strong { font-size: 12px; }
   .compare-grid { grid-template-columns: minmax(0, 1fr); }
   .validation-table th, .validation-table td { padding: 8px; white-space: normal; }
+  .reverse-choice { margin-inline: 13px; }
+  .reverse-table { table-layout: fixed; font-size: 12px; }
+  .comparison-table.reverse-table th, .comparison-table.reverse-table td { padding: 8px 3px; text-align: center; }
+  .reverse-table th:first-child { width: 23%; }
+  .reverse-table th:last-child { width: 31%; }
+  .reverse-table small { display: none; }
   .search-box input { font-size: 12px; }
 }
 @media (max-width: 365px) {
