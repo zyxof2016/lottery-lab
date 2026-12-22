@@ -3,7 +3,7 @@ export type Role = 'primary' | 'challenger' | 'baseline'
 export type Page = 'home' | 'plan' | 'draws' | 'calculator' | 'ledger' | 'trends' | 'archives' | 'review'
 
 export type Form = 'single' | 'multiple' | 'multiple_front' | 'multiple_back' | 'multiple_both' | 'dantuo' | 'dantuo_front' | 'dantuo_back' | 'dantuo_both'
-export type BudgetOption = { cost: number; ticketCount: number; isDefault: boolean; budgetLimits?: number[]; presetLabel?: string }
+export type BudgetOption = { poolSize?: number; expectedBestMain?: number; cost: number; ticketCount: number; isDefault: boolean; budgetLimits?: number[]; presetLabel?: string }
 export type FormOption = { id: Form; label: string; recommendationBlock?: string }
 export type Play = { id: string; label: string; forms: FormOption[] }
 export type TicketStructure = {
@@ -77,7 +77,7 @@ export type Plan = {
   ticketReasons: string[]
   trace: {
     mainRanks?: Candidate[]; mainCutoff?: number; rankedCodes?: string[]; candidateCount?: number
-    selectionOrder?: string[]; sampleSize?: number; referenceSum?: number
+    expectedBestMain?: number; selectionOrder?: string[]; sampleSize?: number; referenceSum?: number
     digitScores?: { digitFrequency: number; sumBonus: number }[]
     positionScores?: { digit: number; score: number }[][]
     poolEvidence?: { label: string; picks: { number: number; banker: boolean; source: string }[] }[]
@@ -146,6 +146,7 @@ export type ComparisonValue = {
   prize: number | null
   bestMain: number
   bestExtra: number
+  coveredMain: number
   ticketCount: number
 }
 export type ValidationStrategy = {

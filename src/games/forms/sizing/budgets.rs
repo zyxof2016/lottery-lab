@@ -6,7 +6,7 @@ use crate::{
     domain::{Form, Game, Money, Plan, Role, StructureKind},
     games::{
         ARCHIVE_TICKETS, Request,
-        forms::{self, SizingMode},
+        forms::{self, SizingMode, kl8_pool},
         unit_cost,
     },
 };
@@ -19,6 +19,10 @@ pub struct BudgetOption {
     pub cost: Money,
     pub ticket_count: usize,
     pub is_default: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pool_size: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_best_main: Option<f64>,
 }
 
 pub struct Budget {
@@ -32,6 +36,8 @@ impl Budget {
     pub fn resolve(&self, request: &Request<'_>) -> anyhow::Result<ResolvedBudget<'_>> {
         let decision = if self.adaptive.is_empty() {
             None
+        } else if request.game == Game::Kl8 {
+            adaptive::choose_best_line(&self.adaptive)
         } else {
             let request = Request {
                 role: Role::Primary,
@@ -161,6 +167,8 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
                 cost: ticket_count as Money * unit_cost,
                 ticket_count,
                 is_default: selection.is_none(),
+                pool_size: None,
+                expected_best_main: None,
             },
             selection,
             adaptive: vec![],
@@ -214,6 +222,23 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
     };
     extend_presets(&mut presets, candidates, form, &options, 8);
     extend_presets(&mut presets, basic_only, form, &options, 2);
+    // The widest or most expensive shape need not maximize the best line.
+    // Keep the existing prices and default, adding the optimum if absent.
+    if game == Game::Kl8
+        && form.is_dantuo()
+        && let Some((spec, count)) = zone_choices(
+            template[0],
+            &options.zones[0],
+            options.kind,
+            options.max_tickets as u128,
+        )
+        .into_iter()
+        .max_by_key(|&(spec, count)| (kl8_pool::best_line_weight(spec), std::cmp::Reverse(count)))
+    {
+        presets
+            .entry(count)
+            .or_insert_with(|| Some(selection(form, &options, vec![spec])));
+    }
     let mut budgets: Vec<_> = presets
         .into_iter()
         .map(|(count, shape)| make_budget(count as usize, shape, options.unit_cost))
@@ -252,6 +277,14 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
             shapes.retain(|shape| sizes(shape) == sizes(selection));
             shapes.sort_by_key(|shape| shape.key != selection.key);
             budget.adaptive = shapes;
+        }
+    }
+    if game == Game::Kl8 {
+        for budget in &mut budgets {
+            let shape = adaptive::best_line(&budget.adaptive).or(budget.selection.as_ref());
+            let spec = shape.map_or(template[0], |s| s.specs[0]);
+            budget.option.pool_size = Some(spec.total);
+            budget.option.expected_best_main = Some(kl8_pool::mean_best(spec));
         }
     }
     Ok(budgets)
@@ -355,6 +388,19 @@ mod tests {
                         for role in Role::ALL {
                             let plan = resolved.generate(&Request { role, ..request })?;
                             assert_eq!(plan.extra_budget, !budget.option.is_default);
+                            if game == Game::Kl8 {
+                                assert_eq!(
+                                    plan.trace.expected_best_main,
+                                    budget.option.expected_best_main
+                                );
+                                let zone = &plan.structure.as_ref().unwrap().zones[0];
+                                assert_eq!(
+                                    budget.option.pool_size,
+                                    Some(zone.pool.len() + zone.fixed.len())
+                                );
+                            } else {
+                                assert!(budget.option.pool_size.is_none());
+                            }
                             assert!(plan.retention.is_none() && plan.base_count.is_none());
                             assert!(plan.budget_limits.is_empty());
                             assert_eq!(plan.cost, schema.unit_cost * plan.tickets.len() as u64);
@@ -450,7 +496,39 @@ mod tests {
     }
 
     #[test]
-    fn kl8_pick_three_uses_regular_compound_costs_and_reference_tickets() -> anyhow::Result<()> {
+    fn kl8_presets_include_best_expected_line_and_keep_the_default() -> anyhow::Result<()> {
+        for (play, default, optimum) in [
+            ("pick4", 600, 91000),
+            ("pick5", 800, 91000),
+            ("pick6", 800, 91000),
+            ("pick10", 1600, 92400),
+        ] {
+            let tiers = list(Game::Kl8, play, Form::Dantuo)?;
+            assert_eq!(
+                tiers
+                    .iter()
+                    .find(|b| b.option.is_default)
+                    .unwrap()
+                    .option
+                    .cost,
+                default
+            );
+            let best = tiers
+                .iter()
+                .max_by(|a, b| {
+                    a.option
+                        .expected_best_main
+                        .partial_cmp(&b.option.expected_best_main)
+                        .unwrap()
+                })
+                .unwrap();
+            assert_eq!(best.option.cost, optimum);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn kl8_pick_three_uses_regular_compound_costs_and_dedicated_pools() -> anyhow::Result<()> {
         let budgets = list(Game::Kl8, "pick3", Form::Multiple)?;
         let costs: Vec<_> = budgets.iter().map(|budget| budget.option.cost).collect();
         assert_eq!(&costs[..3], &[800, 2000, 4000]);
@@ -461,10 +539,7 @@ mod tests {
                 Role::Primary,
                 "kl8-coverage-sample-ties-v1-multiple-seeded-pool-v2",
             ),
-            (
-                Role::Challenger,
-                "kl8-pairs-sample-ties-v1-multiple-seeded-pool-v2",
-            ),
+            (Role::Challenger, "kl8-bands-v1-multiple-pool-v2"),
         ] {
             let request = Request {
                 game: Game::Kl8,
@@ -477,18 +552,17 @@ mod tests {
             };
             let plan = budgets[0].resolve(&request)?.generate(&request)?;
             assert_eq!(plan.version, version);
-            let first_candidate = request
-                .rng("exposure")
-                .sample(&(1..=80).collect::<Vec<_>>(), 3);
-            let picks = &plan.trace.pool_evidence[0].picks;
-            let mut first: Vec<_> = picks[..3].iter().map(|pick| pick.number).collect();
-            first.sort_unstable();
-            assert_eq!(first, first_candidate);
-            assert!(
-                picks[..3]
-                    .iter()
-                    .all(|pick| pick.source.contains("策略参考第 1 注"))
-            );
+            let evidence = &plan.trace.pool_evidence[0];
+            assert_eq!(evidence.reference.len(), 80);
+            assert_eq!(evidence.picks.len(), 4);
+            if role == Role::Primary {
+                let expected = request
+                    .rng("exposure")
+                    .sample(&(1..=80).collect::<Vec<_>>(), 3);
+                let mut first = evidence.reference[..3].to_vec();
+                first.sort_unstable();
+                assert_eq!(first, expected);
+            }
         }
         Ok(())
     }

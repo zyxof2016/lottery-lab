@@ -743,6 +743,7 @@ struct ComparisonValue {
     largest_ticket_prize: Option<Money>,
     cost: u64,
     prize: Option<u64>,
+    covered_main: usize,
     best_main: usize,
     best_extra: usize,
     ticket_count: usize,
@@ -776,6 +777,7 @@ impl From<PlanResult> for ComparisonValue {
                 .filter(|&prize| prize > 0),
             cost: result.cost,
             prize: result.prize,
+            covered_main: result.covered_main,
             best_main: result.best_main,
             best_extra: result.best_extra,
             ticket_count: result.outcomes.len(),
@@ -963,6 +965,8 @@ mod tests {
         };
         let zero_only = settle(vec![]);
         let positive = settle(zone.pool[..4].to_vec());
+        let all_drag = settle(zone.pool.clone());
+        assert_eq!((all_drag.covered_main, all_drag.best_main), (5, 4));
         let no_prize = settle(zone.pool[..2].to_vec());
         let hit = settle(zone.fixed.clone());
         let metrics = banker_metrics(&[&zero_only, &positive, &no_prize, &hit]).unwrap();

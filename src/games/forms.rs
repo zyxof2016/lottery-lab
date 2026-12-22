@@ -6,6 +6,7 @@ use crate::domain::{
 use std::collections::{BTreeMap, BTreeSet};
 
 mod fc3d_pool;
+mod kl8_pool;
 pub mod manual;
 pub mod sizing;
 mod ssq_pool;
@@ -367,8 +368,17 @@ fn generate_structured(
     };
     let automatic = matches!(sizing, Some((_, SizingMode::Adaptive { .. })));
     let scored = matches!(request.game, Game::Fc3d | Game::Ssq) && request.role != Role::Baseline;
-    let seeded_pool = kind == StructureKind::Sets && !scored && request.role != Role::Baseline;
-    let mut plan = reference_plan(request)?;
+    let kl8 = request.game == Game::Kl8;
+    let paired = kl8 && request.role != Role::Baseline;
+    let both_forms = paired && specs[0].fixed + specs[0].take >= 3;
+    let best_mean = kl8.then(|| kl8_pool::mean_best(specs[0]));
+    let seeded_pool =
+        kind == StructureKind::Sets && !scored && !kl8 && request.role != Role::Baseline;
+    let mut plan = if kl8 {
+        kl8_pool::plan(request, form)?
+    } else {
+        reference_plan(request)?
+    };
     let mut rng = request.rng(form.code());
     let mut pool_evidence = Vec::new();
     let mut total_score = None;
@@ -394,7 +404,11 @@ fn generate_structured(
                     }
                 };
 
-                if seeded_pool {
+                if paired {
+                    for (number, source) in kl8_pool::order(request, &plan, form, &spec) {
+                        add(number, &source);
+                    }
+                } else if seeded_pool {
                     for (number, source) in adaptive::pool_order(request, &plan, &spec, automatic) {
                         add(number, &source);
                     }
@@ -413,18 +427,21 @@ fn generate_structured(
                     }
                 }
                 let reference = values.clone();
-                let mut rest: Vec<_> = (spec.min..=spec.max).map(|n| (rng.next(), n)).collect();
-                rest.sort_unstable();
-                let source = if request.role == Role::Baseline {
-                    "由期次种子抽取"
-                } else {
-                    "参考号码不足，由期次种子补位"
-                };
-                for (_, number) in rest {
-                    if let std::collections::btree_map::Entry::Vacant(entry) = sources.entry(number)
-                    {
-                        values.push(number);
-                        entry.insert(source.to_owned());
+                if !paired {
+                    let mut rest: Vec<_> = (spec.min..=spec.max).map(|n| (rng.next(), n)).collect();
+                    rest.sort_unstable();
+                    let source = if request.role == Role::Baseline {
+                        "由期次种子抽取"
+                    } else {
+                        "参考号码不足，由期次种子补位"
+                    };
+                    for (_, number) in rest {
+                        if let std::collections::btree_map::Entry::Vacant(entry) =
+                            sources.entry(number)
+                        {
+                            values.push(number);
+                            entry.insert(source.to_owned());
+                        }
                     }
                 }
                 values.truncate(spec.total);
@@ -488,6 +505,8 @@ fn generate_structured(
     if request.role == Role::Baseline {
         plan.name = "同票型随机对照".into();
         reasons.push("在各号码区或数字位置内均匀选取号码，使用相同票型和注数。".into());
+    } else if let Some(mean) = best_mean {
+        reasons.push(format!("每期取展开后命中最多的一注。按 80 个号中均匀开出 20 个计算，本规格的单注最高命中数平均为 {mean:.3} 个。"));
     } else if let Some(total) = total_score {
         let scoring = if request.game == Game::Ssq {
             "给每个红球和蓝球计分，单注得分是所含号码得分之和"
@@ -554,7 +573,7 @@ fn generate_structured(
         }
         None => format!("{}-{}", plan.version, form.code()),
     };
-    if seeded_pool {
+    if seeded_pool || (paired && request.role == Role::Primary) {
         plan.version.push_str("-seeded");
     }
     plan.version.push_str(STRUCTURED_VERSION);
@@ -563,14 +582,27 @@ fn generate_structured(
     plan.reasons = reasons;
     plan.ticket_reasons = vec![ticket_reason.into(); count];
     let mut order = match request.game {
+        Game::Kl8 => {
+            let mut steps = vec![kl8_pool::rule(request.role).into()];
+            if both_forms {
+                if request.role == Role::Primary {
+                    steps.push("为同玩法的所有复式规格留出号码，其余号码按 01 至 10、11 至 20 等八区分组，按期次打乱后分区轮选供胆拖使用。".into());
+                }
+                steps.push(kl8_pool::DIRECTION.into());
+            }
+            steps.push(ticket_reason.into());
+            steps
+        }
         Game::Fc3d if scored => fc3d_pool::selection_order(request, automatic, ticket_reason),
         Game::Ssq if scored => ssq_pool::selection_order(request.role, automatic, ticket_reason),
         _ => selection_order(request.game, request.role, Some(ticket_reason)),
     };
-    if matches!(request.game, Game::Kl8 | Game::Dlt | Game::Qxc) && request.role != Role::Baseline {
+    if matches!(request.game, Game::Dlt | Game::Qxc) && request.role != Role::Baseline {
         order.insert(1, "参考票同分时，优先取按期次种子最先抽到的候选。".into());
     }
-    if automatic && matches!(request.game, Game::Fc3d | Game::Ssq) {
+    if automatic && kl8 {
+        order.insert(0, kl8_pool::SHAPE_RULE.into());
+    } else if automatic && matches!(request.game, Game::Fc3d | Game::Ssq) {
         if request.role == Role::Baseline {
             let rule = if request.game == Game::Fc3d {
                 fc3d_pool::SHAPE_RULE
@@ -595,6 +627,7 @@ fn generate_structured(
         );
     }
     plan.trace = Trace {
+        expected_best_main: best_mean,
         selection_order: order,
         sample_size: plan.trace.sample_size,
         pool_evidence,

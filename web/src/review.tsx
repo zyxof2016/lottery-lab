@@ -36,10 +36,21 @@ function FrozenBudgetList({ plans, selectedCost, onChange }: {
 
 function ReviewedTickets({ game, plan, result, winning }: { game: Game; plan: Plan; result?: PlanResult; winning?: Draw | null }) {
   const [limit, setLimit] = useState(20)
+  const [bestOnly, setBestOnly] = useState(false)
+  const best = game === 'kl8' && plan.structure && result
+    ? result.outcomes.flatMap((outcome, i) => outcome.main === result.bestMain ? [i] : [])
+    : undefined
+  const indices = bestOnly ? best : undefined
+  const count = indices?.length ?? plan.tickets.length
   return <>
-    <TicketRows game={game} plan={plan} result={result} winning={winning} limit={limit} />
-    {plan.tickets.length > limit && <div className="panel-tail centered">
-      <button type="button" className="secondary" onClick={() => setLimit(limit + 20)}>再显示 {Math.min(20, plan.tickets.length - limit)} 注 · 共 {plan.tickets.length} 注</button>
+    {best && result && <div className="archive-setting">
+      <label className="trend-checkbox"><input type="checkbox" checked={bestOnly}
+        onChange={event => { setBestOnly(event.target.checked); setLimit(20) }} />只看命中最多的单注</label>
+      <span className="hint">最高命中 {result.bestMain} 个，共 {best.length} 注</span>
+    </div>}
+    <TicketRows game={game} plan={plan} result={result} winning={winning} limit={limit} indices={indices} />
+    {count > limit && <div className="panel-tail centered">
+      <button type="button" className="secondary" onClick={() => setLimit(limit + 20)}>再显示 {Math.min(20, count - limit)} 注 · 共 {count} 注</button>
     </div>}
   </>
 }
@@ -234,6 +245,7 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
     ? rows.filter(row => row.results.some(item =>
       item.role === missedRole && item.bankers?.hits === 0 && (!winsOnly || item.wins > 0)))
     : winsOnly ? winningRows : rows
+  const showCoverage = game === 'kl8' && form !== 'single'
   const zeroPrize = game === 'kl8' && Number(play.slice(4)) >= 7
   const loading = loadingScope || budgets.loading || comparison.loading
   const error = budgets.error || comparison.error || (form !== 'single' && budgets.data && !budget ? '当前票型没有此成本档。' : null)
@@ -272,6 +284,7 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
           <span>累计模拟净额 · {metric.winIssues}/{metric.draws} 期见奖</span>
           <dl><div><dt>成本</dt><dd>{money(metric.cost)}</dd></div><div><dt>奖金</dt><dd>{money(metric.prize)}</dd></div>
             <div><dt>回本期数</dt><dd>{metric.breakEvenIssues}/{metric.draws}</dd></div>
+            {showCoverage && <CoverageStats rows={rows} role={metric.role} reference={budget?.expectedBestMain} />}
             {zeroPrize && <div><dt>有正向命中奖的期数</dt><dd>{metric.positiveWinIssues}/{metric.draws}</dd></div>}
             {metric.bankers && <>
               <div><dt>胆码全未中</dt><dd>{metric.bankers.missed}/{metric.bankers.draws} 期</dd></div>
@@ -287,7 +300,7 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
             {!historical && metric.pairedInterval && <div><dt>近似 95% 区间</dt><dd>{money(metric.pairedInterval[0])} 至 {money(metric.pairedInterval[1])}</dd></div>}
           </dl><details className="version-note"><summary>查看策略版本</summary><small>{metric.version}</small></details>
         </article>)}</div> : <div className="hint"><Info size={16} />{result.mixedVersions ? '存在多个策略版本，请按下方逐期查看。' : '暂时没有三个方案的奖额均已公布的期次。'}</div>}
-        <div className="hint"><Info size={16} /><span>{historical ? '每期只使用该期之前的开奖数据生成方案。此处及下方逐期表展示固定一组随机票。' : '这里只统计开奖前实际冻结的票组。'} {form === 'single' ? '每组票采用相同注数。' : '各组按完整展开注数计算成本，同期成本相同。'} {game === 'kl8' && Number(play.slice(4)) >= 7 && '见奖率含零命奖，号码池命中可在逐期明细查看。'}</span></div>
+        <div className="hint"><Info size={16} /><span>{historical ? '每期只使用该期之前的开奖数据生成方案。此处及下方逐期表展示固定一组随机票。' : '这里只统计开奖前实际冻结的票组。'} {form === 'single' ? '每组票采用相同注数。' : '各组按完整展开注数计算成本，同期成本相同。'} {budget?.poolSize != null && '本档号码池共 ' + budget.poolSize + ' 个号码。'} {showCoverage && '每期取命中最多的一注。若整票覆盖的开奖号多于该注命中数，计为命中分散在多注。'} {zeroPrize && '见奖率含零命奖。'}</span></div>
       </section>
       <section className="panel data-panel">
         <PanelHeading title="逐期对照" meta={'任一策略见奖 ' + winningRows.length + ' / ' + result.rows.length + ' 期'}
@@ -306,7 +319,7 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
         <div className="table-wrap issue-comparison"><table className="comparison-table"><thead><tr><th>期号 / 日期</th>{roles.map(role => <th key={role}>{roleLabels[role]}净额</th>)}<th>{historical ? '明细' : '档案'}</th></tr></thead><tbody>{
           [...visibleRows].reverse().map(row => <tr key={row.issue}>
             <td><strong>{row.issue}</strong><small>{row.date}</small></td>
-            {roles.map(role => <OutcomeCell key={role} game={game} value={row.results.find(item => item.role === role)} />)}
+            {roles.map(role => <OutcomeCell key={role} game={game} showCoverage={showCoverage} value={row.results.find(item => item.role === role)} />)}
             <td>{historical ? <button type="button" className="text-button" aria-expanded={replayIssue === row.issue}
               aria-label={'查看第 ' + row.issue + ' 期回放明细'} onClick={() => setReplayIssue(row.issue)}>查看明细</button> :
               <button type="button" className="text-button" onClick={() => navigate('archives', game, archiveTarget(row.issue))}>查看档案</button>}</td>
@@ -326,13 +339,29 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
   </>
 }
 
-function OutcomeCell({ game, value }: { game: Game; value?: ComparisonValue }) {
+function CoverageStats({ rows, role, reference }: { rows: Comparison['rows']; role: Role; reference?: number }) {
+  const values = rows.filter(row => row.results.length === 3 && row.results.every(item => item.prize != null))
+    .flatMap(row => row.results.filter(item => item.role === role))
+  if (!values.length) return null
+  const mean = (field: 'coveredMain' | 'bestMain') =>
+    (values.reduce((sum, value) => sum + value[field], 0) / values.length).toFixed(2)
+  return <>
+    <div><dt>单注最高命中均值</dt><dd>{mean('bestMain')} 个</dd></div>
+    {reference != null && <div><dt>同规格理论均值</dt><dd>{reference.toFixed(2)} 个</dd></div>}
+    <div><dt>单注最高纪录</dt><dd>{Math.max(...values.map(value => value.bestMain))} 个</dd></div>
+    <div><dt>期均覆盖开奖号</dt><dd>{mean('coveredMain')} / 20</dd></div>
+    <div><dt>命中分散在多注</dt><dd>{values.filter(value => value.coveredMain > value.bestMain).length} / {values.length} 期</dd></div>
+  </>
+}
+
+function OutcomeCell({ game, value, showCoverage }: { game: Game; value?: ComparisonValue; showCoverage: boolean }) {
   if (!value) return <td>—</td>
   const separate = ['ssq', 'dlt', 'qxc', 'qlc'].includes(game)
   const hits = separate ? value.bestMain + '＋' + value.bestExtra : value.bestMain + ' 个'
   return <td className={value.wins ? 'award-cell' : undefined}>
     {value.prize == null ? '待公布' : money(value.prize - value.cost)}
-    <small>{value.wins ? value.wins + ' 注见奖' : '单注最高 ' + hits}</small>
+    {showCoverage && <small>单注最高 {value.bestMain} · 整票 {value.coveredMain}/20</small>}
+    {value.wins > 0 ? <small>{value.wins} 注见奖</small> : !showCoverage && <small>单注最高 {hits}</small>}
     {value.bankers && <small>胆码 {value.bankers.hits}/{value.bankers.total}{value.wins > 0 && !value.positiveWins && ' · 仅零命奖'}</small>}
     {value.retention?.alternative && <small className="retained-net">{value.retention.independentKept != null ? '独立对照' : '保留组合'} {value.retention.alternative.prize == null
       ? '待公布' : money(value.retention.alternative.prize - value.cost)}</small>}

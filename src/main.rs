@@ -520,12 +520,19 @@ async fn archive_budgets(
             .map(|budget| (budget.option.cost, budget.option))
             .collect();
         if archived {
+            // A frozen ticket can have a different pool at the same price.
+            for option in options.values_mut() {
+                option.pool_size = None;
+                option.expected_best_main = None;
+            }
             let costs = lab.store()?.archived_costs(query.game, &play, form)?;
             for (cost, ticket_count) in costs {
                 options.entry(cost).or_insert(budgets::BudgetOption {
                     cost,
                     ticket_count,
                     is_default: false,
+                    pool_size: None,
+                    expected_best_main: None,
                 });
             }
         } else {

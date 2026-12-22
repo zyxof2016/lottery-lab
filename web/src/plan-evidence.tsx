@@ -107,6 +107,11 @@ export function DiagnosisPanel({ game, plan, result, diagnoses, guide }: { game:
       <div><span>{separateExtra ? '单注命中（主区优先）' : '单注最多命中'}</span><strong>{result.bestMain}{separateExtra ? '＋' + result.bestExtra : ' 个'}</strong>{kl8Zone && <small>号码池命中 {result.coveredMain}/{kl8Zone.fixed.length + kl8Zone.pool.length}</small>}</div>
       <div><span>模拟净额</span><strong>{result.prize == null ? '待公布' : money(result.prize - result.cost)}</strong></div>
     </div>
+    {kl8Zone && result.coveredMain > result.bestMain && <p className="hint">
+      整票覆盖 {result.coveredMain} 个开奖号，单注最多命中 {result.bestMain} 个。
+      {kl8Zone.fixed.length ? '每注须保留 ' + kl8Zone.fixed.length + ' 个胆码，最多容纳 ' + kl8Zone.take + ' 个拖码。'
+        : '每注最多容纳 ' + kl8Zone.take + ' 个号码。'}
+    </p>}
     {rows.length ? <ul className="diagnosis-list">{rows.map((row, i) =>
       <li key={i}><strong>{row.stage}</strong><span>{row.detail}</span></li>)}</ul> :
       <p className="hint">{result.wins ? '已命中目标组合，可展开每注核对号码及奖级。' : '可展开每注核对命中号码和差的位置。'}</p>}

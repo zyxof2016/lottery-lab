@@ -3,7 +3,7 @@ use crate::{
     domain::{Game, Plan},
     games::{
         Request,
-        forms::{Field, ZoneSpec, fc3d_pool, ssq_pool},
+        forms::{Field, ZoneSpec, fc3d_pool, kl8_pool, ssq_pool},
     },
 };
 use std::cmp::Reverse;
@@ -15,6 +15,44 @@ pub(in crate::games::forms) const REFERENCE_TICKETS: usize = 12;
 pub(super) struct Decision<'a> {
     pub(super) selection: &'a Selection,
     pub(super) reasons: Vec<String>,
+}
+
+// KL8 has one zone. exact_shapes has already enforced the banker miss rule.
+pub(super) fn best_line(shapes: &[Selection]) -> Option<&Selection> {
+    shapes.iter().min_by_key(|shape| {
+        let spec = shape.specs[0];
+        (Reverse(kl8_pool::best_line_weight(spec)), spec.fixed)
+    })
+}
+
+pub(super) fn choose_best_line(shapes: &[Selection]) -> Option<Decision<'_>> {
+    let selection = best_line(shapes)?;
+    let spec = selection.specs[0];
+    let mut reasons = vec![format!(
+        "选 {} 胆 {} 拖，每注保留全部胆码和 {} 个拖码。",
+        spec.fixed,
+        spec.total - spec.fixed,
+        spec.take
+    )];
+    if shapes.len() > 1 {
+        let alternatives = shapes
+            .iter()
+            .map(|shape| {
+                let zone = shape.specs[0];
+                format!(
+                    "{} 胆 {} 拖为 {:.3} 个",
+                    zone.fixed,
+                    zone.total - zone.fixed,
+                    kl8_pool::mean_best(zone)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("，");
+        reasons.push(format!(
+            "同价规格的单注最高命中数理论均值，{alternatives}。"
+        ));
+    }
+    Some(Decision { selection, reasons })
 }
 
 pub(super) fn choose<'a>(

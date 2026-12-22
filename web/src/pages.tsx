@@ -109,10 +109,11 @@ export function PageIntro({ title, description, game, navigate, page }: { title:
   </>
 }
 
-export function TicketRows({ game, plan, result, limit, winning }: { game: Game; plan: Plan; result?: PlanResult; limit?: number; winning?: Draw | null }) {
+export function TicketRows({ game, plan, result, limit, winning, indices }: { game: Game; plan: Plan; result?: PlanResult; limit?: number; winning?: Draw | null; indices?: number[] }) {
   const grouped = plan.play === 'group3' || plan.play === 'group6'
   return <div className="ticket-rows">
-    {plan.tickets.slice(0, limit).map((ticket, index) => {
+    {(indices ?? plan.tickets.map((_, index) => index)).slice(0, limit).map(index => {
+      const ticket = plan.tickets[index]
       const outcome = result?.outcomes[index]
       return <details className="ticket-row" key={index}>
         <summary>
@@ -163,6 +164,11 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
   const resource = useRemote<Preview | null>(blocked || loadingForms || (custom && !selectedSizes) || missingBudget ? null : '/api/preview?' + query, version)
   const preview = resource.data
   const plan = preview?.plan
+  const bestMean = plan?.trace.expectedBestMain
+  const betterLower = bestMean != null && budget && !preview?.frozen && !custom
+    ? budgets.data?.filter(item => item.cost < budget.cost && (item.expectedBestMain ?? 0) > bestMean)
+      .sort((a, b) => (b.expectedBestMain ?? 0) - (a.expectedBestMain ?? 0))[0]
+    : undefined
   const added = plan?.form === 'single' && plan.role === 'primary' && count > 4 ? plan.tickets.slice(count - 4) : []
   const ticketList = plan && preview && <PlanTicketList key={[preview.issue.issue, plan.version, plan.role, plan.cost, selectedSizes].join('/')} game={game} plan={plan} />
   const playLabel = overview && overview.plays.length > 1
@@ -223,9 +229,15 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
         <PanelHeading title={plan.name} meta={['第 ' + preview.issue.issue + ' 期', dateLabel(preview.issue.date) + ' ' + timeLabel(preview.issue.drawAt), playLabel, plan.presetLabel, custom && '自定义个数'].filter(Boolean).join(' · ')} action={<Status type={preview.frozen ? 'frozen' : 'preview'} />} />
         <div className="stats-strip">
           <div><span>模拟成本</span><strong>{money(plan.cost)}</strong><small>{plan.tickets.length} 注 × {money(plan.cost / plan.tickets.length)}/注</small></div>
-          <div><span>{plan.form === 'single' ? '方案注数' : '展开注数'}</span><strong>{plan.tickets.length} 注</strong></div>
-          <div><span>{games[game].positions.length ? '覆盖的不同数字' : '主区覆盖'}</span><strong>{uniqueCount(plan.tickets, 'main')} 个</strong></div>
+          {bestMean != null
+            ? <div><span>单注最高均值</span><strong>{bestMean.toFixed(2)} 个</strong><small>均匀开奖理论值</small></div>
+            : <div><span>{plan.form === 'single' ? '方案注数' : '展开注数'}</span><strong>{plan.tickets.length} 注</strong></div>}
+          <div><span>{games[game].positions.length ? '覆盖的不同数字' : bestMean != null ? '号码池大小' : '主区覆盖'}</span><strong>{uniqueCount(plan.tickets, 'main')} 个</strong></div>
         </div>
+        {bestMean != null && <p className="hint"><Info size={16} /><span>
+          每期只看命中最多的一注。均值按 80 个号中随机开出 20 个计算，无法预测本期命中数。
+          {betterLower && '同玩法的 ' + money(betterLower.cost) + ' 档单注最高均值更高，为 ' + betterLower.expectedBestMain?.toFixed(2) + ' 个。'}
+        </span></p>}
         <TierPanel game={game} tier={preview.tier} original={preview.plan} retained />
         {plan.form === 'single' && !!added.length && <p className="hint">包含同一期主策略前 {plan.tickets.length - added.length} 注，新增 {added.length} 注。</p>}
         {plan.structure && <StructureSummary structure={plan.structure} game={game} action={

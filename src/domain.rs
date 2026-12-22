@@ -314,6 +314,8 @@ pub struct PoolEvidence {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Trace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_best_main: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub main_ranks: Vec<Candidate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

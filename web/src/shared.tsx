@@ -238,7 +238,7 @@ export function BudgetSelect({ budgets, budget, onChange, byCount = false }: {
 }) {
   const label = byCount ? '展开注数' : '每期成本'
   return <label className="cost-filter"><span>{label}</span><select aria-label={label} value={budget.cost} onChange={event => onChange(Number(event.target.value))}>
-    {budgets.map(item => <option key={item.cost} value={item.cost}>{byCount ? item.ticketCount + ' 注 · ' + money(item.cost) : money(item.cost) + ' · ' + item.ticketCount + ' 注'}{item.isDefault ? '（默认）' : ''}{item.presetLabel ? ' · ' + item.presetLabel : ''}{item.budgetLimits?.length ? ' · 上限 ' + item.budgetLimits.map(money).join('/') : ''}</option>)}
+    {budgets.map(item => <option key={item.cost} value={item.cost}>{byCount ? item.ticketCount + ' 注 · ' + money(item.cost) : money(item.cost) + ' · ' + item.ticketCount + ' 注'}{item.expectedBestMain != null && ' · 单注最高均值 ' + item.expectedBestMain.toFixed(2)}{item.isDefault ? '（默认）' : ''}{item.presetLabel ? ' · ' + item.presetLabel : ''}{item.budgetLimits?.length ? ' · 上限 ' + item.budgetLimits.map(money).join('/') : ''}</option>)}
   </select></label>
 }
 
