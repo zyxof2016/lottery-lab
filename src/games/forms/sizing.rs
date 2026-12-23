@@ -5,6 +5,7 @@ use serde::Serialize;
 
 pub(super) mod adaptive;
 pub mod budgets;
+pub mod coverage;
 pub mod retention;
 
 #[derive(Serialize)]

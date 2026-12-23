@@ -49,6 +49,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/ledger/check", post(ledger_check))
         .route("/preview", get(preview))
         .route("/preview/sizing", get(preview_sizing))
+        .route("/preview/kl8-coverage", get(kl8_coverage))
         .route("/archives", get(archives))
         .route("/archives/budgets", get(archive_budgets))
         .route("/archives/{game}/{issue}", get(archive))
@@ -480,6 +481,31 @@ async fn preview(State(lab): State<Arc<Lab>>, Query(query): Query<PlanQuery>) ->
             row.plan.trace.selection_order = games::legacy_order(query.game, &row.plan);
         }
         Ok(Json(result).into_response())
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct CoverageQuery {
+    play: String,
+    form: Form,
+    sizes: String,
+    ceiling: Money,
+    #[serde(default)]
+    target: usize,
+}
+
+async fn kl8_coverage(Query(query): Query<CoverageQuery>) -> ApiResult {
+    blocking(move || {
+        let comparison = sizing::coverage::compare(
+            &query.play,
+            query.form,
+            &query.sizes,
+            query.ceiling,
+            query.target,
+        )
+        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
+        Ok(Json(comparison).into_response())
     })
     .await
 }

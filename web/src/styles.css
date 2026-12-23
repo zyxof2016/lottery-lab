@@ -398,6 +398,30 @@ select {
 .diagnosis-list li span { color: var(--muted); }
 .reverse-choice { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 5px 12px; margin: 0 19px 12px; font-size: 13px; color: var(--muted); }
 .reverse-choice button { flex-shrink: 0; }
+.kl8-coverage {
+  margin: 0 19px 14px; padding: 0 12px; color: var(--muted); font-size: 13px; line-height: 1.55;
+  background: #f8f7fc; border: 1px solid #ebe8f8; border-radius: 10px; font-variant-numeric: tabular-nums;
+}
+.kl8-coverage summary { display: grid; grid-template-columns: auto 1fr auto; gap: 4px 10px; align-items: center; padding: 10px 0; }
+.kl8-coverage summary strong, .kl8-coverage summary svg { color: var(--accent-dark); }
+.kl8-coverage p { margin: 8px 0 10px; font-size: 12px; }
+.coverage-controls { display: grid; grid-template-columns: 1.2fr 1fr; gap: 9px; }
+.coverage-controls label { display: grid; gap: 3px; min-width: 0; }
+.coverage-controls select, .coverage-controls input {
+  min-width: 0; width: 100%; padding: 6px 8px; color: var(--ink); border: 1px solid #dedfeb; background: white; border-radius: 7px;
+}
+.coverage-result { padding: 8px 0; border-top: 1px solid #e4e2f1; }
+.coverage-result > div { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 13px; }
+.coverage-result > div:first-child { justify-content: space-between; margin-bottom: 3px; color: var(--ink); }
+.coverage-result b { color: var(--ink); }
+.coverage-tradeoff span { margin-top: 4px; color: var(--number-special-hit); font-size: 12px; }
+.coverage-result button { padding: 1px 0; }
+@media (max-width: 660px) {
+  .kl8-coverage { margin-inline: 13px; padding: 0 10px; }
+  .kl8-coverage summary { grid-template-columns: 1fr auto; }
+  .kl8-coverage summary span { grid-row: 2; grid-column: 1 / -1; }
+  .coverage-controls select, .coverage-controls input { font-size: 13px; padding-inline: 4px; }
+}
 .reverse-table td { font-variant-numeric: tabular-nums; }
 .comparison-summary { margin-bottom: 15px; padding-bottom: 5px; }
 .compare-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 4px 19px 13px; }

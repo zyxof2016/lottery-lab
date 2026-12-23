@@ -6,6 +6,7 @@ import {
 import type { PlanPurchase } from './ledger-entry'
 import { TierPanel } from './tiers'
 import { PlanSizing } from './plan-sizing'
+import { Kl8Coverage } from './kl8-coverage'
 import { ExpandedSelection, PlanEvidence, TicketCheck } from './plan-evidence'
 import {
   Balls, BudgetSelect, dateLabel, Empty, filterSearch, formatDate, frequencies, fullTime, formOptions, FormSelect, GameMark, games, GameTabs,
@@ -144,7 +145,8 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
   const selectedSizes = params.get('sizes') || undefined
   const preferredCost = Number(params.get('cost')) || undefined
   function update(changes: Record<string, string | number | undefined>) {
-    navigate('plan', game, filterSearch(search, { retain: undefined, ...changes }))
+    const resetGoal = 'form' in changes || 'play' in changes || 'cost' in changes || 'custom' in changes || 'sizes' in changes
+    navigate('plan', game, filterSearch(search, { retain: undefined, ...(resetGoal && { hitGoal: undefined, maxYuan: undefined }), ...changes }))
   }
   const forms = formOptions(overview, play)
   const selectedForm = forms.find(item => item.id === preferredForm)
@@ -167,10 +169,6 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
   const bestMean = plan?.trace.expectedBestMain
   const overlap = plan?.trace.reverseOverlap
   const poolSize = plan?.structure?.zones[0].pool.length
-  const betterLower = bestMean != null && budget && !preview?.frozen && !custom
-    ? budgets.data?.filter(item => item.cost < budget.cost && (item.expectedBestMain ?? 0) > bestMean)
-      .sort((a, b) => (b.expectedBestMain ?? 0) - (a.expectedBestMain ?? 0))[0]
-    : undefined
   const added = plan?.form === 'single' && plan.role === 'primary' && count > 4 ? plan.tickets.slice(count - 4) : []
   const ticketList = plan && preview && <PlanTicketList key={[preview.issue.issue, plan.version, plan.role, plan.cost, selectedSizes].join('/')} game={game} plan={plan} />
   const playLabel = overview && overview.plays.length > 1
@@ -238,8 +236,9 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
         </div>
         {bestMean != null && <p className="hint"><Info size={16} /><span>
           每期只看命中最多的一注。均值按 80 个号中随机开出 20 个计算，无法预测本期命中数。
-          {betterLower && '同玩法的 ' + money(betterLower.cost) + ' 档单注最高均值更高，为 ' + betterLower.expectedBestMain?.toFixed(2) + ' 个。'}
         </span></p>}
+        {game === 'kl8' && bestMean != null && plan.structure && !preview.frozen &&
+          <Kl8Coverage key={[play, form, plan.cost, selectedSizes].join('/')} plan={plan} zone={plan.structure.zones[0]} params={params} apply={update} />}
         {overlap != null && poolSize != null && role !== 'baseline' && <div className="reverse-choice">
           <span>{poolSize === 80 ? '本档已选满 80 个号码，主策略和反选完全相同。'
             : overlap ? '两组各选 ' + poolSize + ' 个号，至少重叠 ' + overlap + ' 个，已取最少重叠。'

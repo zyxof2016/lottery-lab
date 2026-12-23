@@ -1,6 +1,6 @@
 use super::{
-    Selection, SizingOptions, ZoneSpec, adaptive, exact_shapes, has_multiple_position, layout,
-    selection, sized_specs, zone_choices,
+    Selection, SizingOptions, ZoneSpec, adaptive, coverage, exact_shapes, has_multiple_position,
+    layout, selection, sized_specs, zone_choices,
 };
 use crate::{
     domain::{Form, Game, Money, Plan, Role, StructureKind},
@@ -33,6 +33,12 @@ pub struct Budget {
 }
 
 impl Budget {
+    pub(super) fn kl8_spec(&self, default: ZoneSpec) -> ZoneSpec {
+        adaptive::best_line(&self.adaptive)
+            .or(self.selection.as_ref())
+            .map_or(default, |shape| shape.specs[0])
+    }
+
     pub fn resolve(&self, request: &Request<'_>) -> anyhow::Result<ResolvedBudget<'_>> {
         let decision = if self.adaptive.is_empty() {
             None
@@ -222,22 +228,15 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
     };
     extend_presets(&mut presets, candidates, form, &options, 8);
     extend_presets(&mut presets, basic_only, form, &options, 2);
-    // The widest or most expensive shape need not maximize the best line.
-    // Keep the existing prices and default, adding the optimum if absent.
-    if game == Game::Kl8
-        && form.is_dantuo()
-        && let Some((spec, count)) = zone_choices(
-            template[0],
-            &options.zones[0],
-            options.kind,
-            options.max_tickets as u128,
-        )
-        .into_iter()
-        .max_by_key(|&(spec, count)| (kl8_pool::best_line_weight(spec), std::cmp::Reverse(count)))
-    {
-        presets
-            .entry(count)
-            .or_insert_with(|| Some(selection(form, &options, vec![spec])));
+    if game == Game::Kl8 && form.is_dantuo() {
+        // These additions are independent tickets. Never replace a selected
+        // price, the default shape, or the multiple menu used by reverse_order.
+        let additions = coverage::banker_tiers(play, presets.keys().copied())?;
+        for (spec, count) in additions {
+            presets
+                .entry(count)
+                .or_insert_with(|| Some(selection(form, &options, vec![spec])));
+        }
     }
     let mut budgets: Vec<_> = presets
         .into_iter()
@@ -281,8 +280,7 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
     }
     if game == Game::Kl8 {
         for budget in &mut budgets {
-            let shape = adaptive::best_line(&budget.adaptive).or(budget.selection.as_ref());
-            let spec = shape.map_or(template[0], |s| s.specs[0]);
+            let spec = budget.kl8_spec(template[0]);
             budget.option.pool_size = Some(spec.total);
             budget.option.expected_best_main = Some(kl8_pool::mean_best(spec));
         }
