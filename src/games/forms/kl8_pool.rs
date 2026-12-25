@@ -30,9 +30,12 @@ pub(super) fn mean_best(spec: ZoneSpec) -> f64 {
 pub(super) fn plan(request: &Request<'_>, form: Form) -> anyhow::Result<Plan> {
     if request.role == Role::Primary {
         let mut plan = super::reference_plan(request)?;
-        if form.is_dantuo() {
-            plan.name = "分区轮选避重".into();
-            plan.version.push_str("-best-line-v1");
+        if form == Form::Multiple {
+            plan.name = "复式分组轮选".into();
+            plan.version = "kl8-interleaved-v1".into();
+        } else {
+            plan.name = "胆拖分区轮选去重".into();
+            plan.version = "kl8-bands-distinct-v2".into();
         }
         return Ok(plan);
     }
@@ -65,6 +68,9 @@ pub(super) fn selection_order(role: Role, form: Form, ticket_reason: &str) -> Ve
         steps.push("在 01 至 80 中按期次种子均匀抽取不同号码。".into());
     } else if form == Form::Multiple {
         steps.push("主策略按新增覆盖数优先选 12 注参考票，按首次出现顺序取号。同注新号码和未入选号码分别按期次种子排序。".into());
+        if role == Role::Primary {
+            steps.push("按本玩法最大复式规格保留候选，每组与一注选号数相同，末组可不足。先取各组第一个号码，再取各组第二个，依次轮选，减少整注复用第一组号码。".into());
+        }
         if role == Role::Challenger {
             steps.push("选二至选十排除同玩法主策略的全部复式候选，再按分区轮选顺序取号。选一从主策略候选末尾的 40 个号码轮选，超过 40 个时从后向前补齐。".into());
             steps.push("反选从上一个较小预设结束的位置接着取，候选用完后从头继续。自定义与同规格预设取号一致。".into());
@@ -74,12 +80,57 @@ pub(super) fn selection_order(role: Role, form: Form, ticket_reason: &str) -> Ve
             steps.push("为同玩法的全部复式规格留出号码。".into());
         }
         steps.push("按 01 至 10、11 至 20 等八区分组，按期次打乱区序和区内顺序。每轮从仍有候选的区各取一个，先取胆码再取拖码。".into());
+        if role == Role::Primary {
+            steps.push("若展开后有一注与主策略的 12 注单式参考票重复，从后向前找该注拖码，优先用同区未选号码替换。保持胆码和注数，找不到合适的同区号码则保留原票。".into());
+        }
     }
     steps.push(ticket_reason.into());
     steps
 }
 
 type Candidate = (u8, String);
+
+// A reference line occurs in the expansion iff it contains every banker
+// and all its other numbers are drags. No need to expand up to 500 lines
+// to detect this. Restrict replacements to the unreserved band order.
+fn avoid_reference_lines(order: &mut [Candidate], spec: &ZoneSpec, plan: &Plan) {
+    let eligible: Vec<_> = plan
+        .tickets
+        .iter()
+        .filter(|ticket| {
+            order[..spec.fixed]
+                .iter()
+                .all(|(n, _)| ticket.main.contains(n))
+        })
+        .collect();
+    for line in &eligible {
+        if !line
+            .main
+            .iter()
+            .all(|n| order[..spec.total].iter().any(|(m, _)| m == n))
+        {
+            continue;
+        }
+        for drag in (spec.fixed..spec.total).rev() {
+            let old = order[drag].0;
+            if !line.main.contains(&old) {
+                continue;
+            }
+            // Exclude all eligible lines so a swap cannot complete another one.
+            if let Some(next) = (spec.total..order.len()).find(|&k| {
+                let n = order[k].0;
+                (n - 1) / 10 == (old - 1) / 10
+                    && eligible.iter().all(|ticket| !ticket.main.contains(&n))
+            }) {
+                order.swap(drag, next);
+                order[drag]
+                    .1
+                    .push_str(&format!("，替换 {old:02} 以避开重复单式"));
+                break;
+            }
+        }
+    }
+}
 
 fn primary_candidates(request: &Request<'_>, plan: &Plan, spec: &ZoneSpec) -> Vec<Candidate> {
     let primary = Request {
@@ -145,18 +196,28 @@ pub(super) fn order(
         return reverse_order(request, plan, spec, capacity);
     }
 
-    // Preserve both the numbers and the original evidence order for the
-    // primary and for banker tickets.
     let mut order = if request.role == Role::Primary {
         primary_candidates(request, plan, spec)
     } else {
         Vec::new()
     };
+    if form == Form::Multiple && request.role == Role::Primary {
+        // Deal by column within the reserved prefix. Neither the reserved
+        // set nor its complement changes with the requested ticket size.
+        let mut columns = vec![Vec::new(); width];
+        for (index, candidate) in order.drain(..capacity).enumerate() {
+            columns[index % width].push(candidate);
+        }
+        order = columns.into_iter().flatten().chain(order).collect();
+    }
     if width >= 3 {
         order.truncate(capacity);
         order.extend(band_order(request, &order));
         if form.is_dantuo() {
             order.reverse();
+            if request.role == Role::Primary {
+                avoid_reference_lines(&mut order[..80 - capacity], spec, plan);
+            }
         }
     }
     Ok(order)
@@ -247,6 +308,48 @@ mod tests {
             sample: 0,
             history: &[],
         }
+    }
+
+    #[test]
+    fn banker_dedup_keeps_bands_and_skips_swaps_that_create_a_second_duplicate()
+    -> anyhow::Result<()> {
+        let mut plan = super::super::reference_plan(&request("pick3", Role::Primary))?;
+        let line = |n| crate::domain::Ticket::new(vec![1, 11, n], vec![]);
+        plan.tickets = vec![line(21), line(22)];
+        let spec = super::super::set("号码", super::super::Field::Main, 80, 3, 4, 1);
+        let mut candidates = [1, 11, 21, 31, 22, 41, 23].map(|number| (number, String::new()));
+        // Only 22 is available in the same band, and would duplicate line 2.
+        avoid_reference_lines(&mut candidates[..6], &spec, &plan);
+        assert_eq!(candidates[2].0, 21);
+        avoid_reference_lines(&mut candidates, &spec, &plan);
+        assert!(candidates[2].1.contains("替换 21"));
+        assert_eq!(candidates.map(|(n, _)| n), [1, 11, 23, 31, 22, 41, 21]);
+        Ok(())
+    }
+
+    #[test]
+    fn deduplicated_bankers_match_the_same_custom_ticket() -> anyhow::Result<()> {
+        let req = Request {
+            issue: "2026210",
+            ..request("pick3", Role::Primary)
+        };
+        let budget = budgets::list(req.game, req.play, Form::Dantuo)?
+            .into_iter()
+            .find(|b| b.option.cost == 34_200)
+            .unwrap();
+        let preset = budget.resolve(&req)?.generate(&req)?;
+        let selection = sizing::prepare(req.game, req.play, Form::Dantuo, "1:19")?;
+        let custom = generate_sized(&req, &selection, SizingMode::Custom)?;
+        assert_eq!(preset.tickets, custom.tickets);
+        assert!(
+            preset.trace.pool_evidence[0]
+                .picks
+                .iter()
+                .any(|p| p.source.contains("替换"))
+        );
+        let singles = super::super::reference_plan(&req)?;
+        assert!(preset.tickets.iter().all(|t| !singles.tickets.contains(t)));
+        Ok(())
     }
 
     #[test]

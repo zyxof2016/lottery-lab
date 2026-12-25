@@ -533,10 +533,7 @@ mod tests {
         assert_eq!(costs.len(), 11);
         assert_eq!(costs.last(), Some(&91_000));
         for (role, version) in [
-            (
-                Role::Primary,
-                "kl8-coverage-sample-ties-v1-multiple-seeded-pool-v2",
-            ),
+            (Role::Primary, "kl8-interleaved-v1-multiple-seeded-pool-v2"),
             (Role::Challenger, "kl8-reverse-v1-multiple-pool-v2"),
         ] {
             let request = Request {
@@ -557,9 +554,18 @@ mod tests {
                 let expected = request
                     .rng("exposure")
                     .sample(&(1..=80).collect::<Vec<_>>(), 3);
-                let mut first = evidence.reference[..3].to_vec();
+                // 15 reserved candidates make five groups of three. The
+                // first reference ticket is now spread over three rounds.
+                let mut first = [0, 5, 10].map(|index| evidence.reference[index]).to_vec();
                 first.sort_unstable();
                 assert_eq!(first, expected);
+                assert_eq!(
+                    evidence.reference[..4]
+                        .iter()
+                        .filter(|n| expected.contains(n))
+                        .count(),
+                    1
+                );
             }
         }
         Ok(())

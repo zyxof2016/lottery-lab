@@ -103,6 +103,11 @@ pub fn single_order(game: Game, play: &str, role: Role, version: &str) -> Vec<St
             },
             "总分相同按期次种子确定先后。",
         ],
+        Game::Kl8 if version == super::kl8::COVERAGE_VERSION => &[
+            "从 01–80 按所选注宽抽 400 组并去重。优先新增覆盖多、与已选注最大重叠少、重复号码对少的候选，同分取最先抽到的一组。",
+            "候选中仍有重复号且还有未用号码时，按期次种子抽取重复号，用未用号码逐个替换，直到本注没有重复号或 80 个号全部覆盖。",
+            "每注的新增覆盖、最大重叠和重复号码对按替换后的实际票面计算。",
+        ],
         Game::Kl8 => &[
             "从 01–80 按所选注宽抽 400 组，去掉重复候选。每选一注就重新统计已覆盖号码和号码对。",
             if challenger {
@@ -112,7 +117,7 @@ pub fn single_order(game: Game, play: &str, role: Role, version: &str) -> Vec<St
             },
             if matches!(
                 version,
-                super::kl8::COVERAGE_VERSION | super::kl8::PAIRS_VERSION
+                "coverage-sample-ties-v1" | super::kl8::PAIRS_VERSION
             ) {
                 "号码对指同一注中任选两个号码。全同分时，优先取按期次种子最先抽到的候选。"
             } else {
