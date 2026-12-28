@@ -1090,7 +1090,7 @@ mod tests {
                 "pick5",
                 Form::Multiple,
                 ARCHIVE_TICKETS,
-                Role::Challenger,
+                Role::Primary,
                 PreviewSizing::Budget(&multiple),
             )
         };
@@ -1112,9 +1112,9 @@ mod tests {
             experimental
                 .plan
                 .version
-                .starts_with("kl8-lottery-bankers-v1-")
+                .starts_with("kl8-bands-distinct-v2-")
         );
-        assert_eq!(experimental.plan.trace.sample_size, Some(1030));
+        assert_eq!(experimental.plan.trace.sample_size, None);
         assert!(
             rotation
                 .plan
@@ -1124,6 +1124,8 @@ mod tests {
 
         let live = preview()?.unwrap();
         assert!(!live.frozen);
+        assert!(live.plan.version.starts_with("kl8-lottery-bankers-v1-"));
+        assert_eq!(live.plan.trace.sample_size, Some(1030));
         assert!(live.tier.is_some());
         assert!(live.plan.base_count.is_none() && live.plan.retention.is_none());
         let request = Request {
@@ -1195,7 +1197,7 @@ mod tests {
             cost: Some(budget.option.cost),
         };
         let replayed = lab
-            .replay(game, &next.issue, "pick5", &multiple, Role::Challenger, 10)?
+            .replay(game, &next.issue, "pick5", &multiple, Role::Primary, 10)?
             .unwrap();
         assert_eq!(replayed.plan.tickets, rotation.plan.tickets);
         let replayed_bankers = lab
@@ -1212,10 +1214,10 @@ mod tests {
             10,
         )?;
         assert_eq!(
-            paired.rows[0].results[1].best_main,
+            paired.rows[0].results[0].best_main,
             replayed.result.best_main
         );
-        assert_eq!(paired.rows[0].results[1].version, rotation.plan.version);
+        assert_eq!(paired.rows[0].results[0].version, rotation.plan.version);
         let pending = lab.compare(game, "pick10", scope(), 10)?;
         assert!(pending.rows[0].results[0].prize.is_none());
         draw.prizes = (0..=10).map(|hits| (format!("x10z{hits}"), 300)).collect();

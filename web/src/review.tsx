@@ -5,7 +5,7 @@ import type { PlanPurchase } from './ledger-entry'
 import { DiagnosisPanel, PlanEvidence } from './plan-evidence'
 import { selectAlternative, TierPanel, TierReview } from './tiers'
 import { ReplayValidationPanel } from './replay-validation'
-import { api, Balls, BudgetSelect, dateLabel, Empty, filterSearch, formOptions, FormSelect, fullTime, games, money, PanelHeading, PlaySelect, roleLabels, roles, singleForm, Status, StructureSummary, useRemote } from './shared'
+import { api, Balls, BudgetSelect, dateLabel, Empty, filterSearch, formOptions, FormSelect, fullTime, games, kl8PoolName, money, PanelHeading, PlaySelect, roleLabels, roles, singleForm, Status, StructureSummary, useRemote } from './shared'
 import type { ArchiveDetail, ArchiveOption, ArchiveRow, BudgetOption, Comparison, ComparisonValue, Draw, Form, Game, GameOverview, Plan, PlanResult, ReplayDetail, Role } from './types'
 
 type Props = { game: Game; overview?: GameOverview; version: string; navigate: Navigate }
@@ -246,14 +246,6 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
       item.role === missedRole && item.bankers?.hits === 0 && (!winsOnly || item.wins > 0)))
     : winsOnly ? winningRows : rows
   const showCoverage = game === 'kl8' && form !== 'single'
-  const experiments = !showCoverage ? [] : form === 'multiple'
-    ? [['kl8-lottery-rotation-v1-', '多模型轮选'], ['kl8-lottery-weighted-v1-', '综合加权'], ['kl8-reverse-v1-', '反选']]
-    : [['kl8-lottery-bankers-v1-', '加权胆拖']]
-  const experiment = experiments.map(([prefix, name]) => ({
-    name, rows: rows.filter(row => row.results.some(item => item.role === 'challenger' && item.version.startsWith(prefix))),
-  })).find(group => group.rows.length > 0)
-  const comparisonRole = (role: Role) => role === 'challenger' && experiment && experiment.rows.length === rows.length
-    ? experiment.name : roleLabels[role]
   const zeroPrize = game === 'kl8' && Number(play.slice(4)) >= 7
   const loading = loadingScope || budgets.loading || comparison.loading
   const error = budgets.error || comparison.error || (form !== 'single' && budgets.data && !budget ? '当前票型没有此成本档。' : null)
@@ -282,14 +274,14 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
     result && result.rows.length > 0 ? <>
       {historical && replayIssue && !result.rows.some(row => row.issue === replayIssue) &&
         <p className="hint">第 {replayIssue} 期不在可回放范围内，请查看冻结档案。</p>}
-      {experiment && <ExperimentReview {...experiment} excluded={rows.length - experiment.rows.length} />}
+      {showCoverage && <Kl8StrategyReview rows={rows} />}
       <TierReview comparison={result} showPositive={zeroPrize} />
       {historical && result.validation && <ReplayValidationPanel validation={result.validation} />}
       <section className="panel comparison-summary">
         <PanelHeading title={historical ? '逐期票组汇总' : '真实留档对照'} meta={'共同期次 ' + result.rows.length + ' 期 · 奖额完整 ' + result.qualified + ' 期 · 每套每期 ' + money(result.rows[0].results[0].cost) + ' / ' + result.rows[0].results[0].ticketCount + ' 注'}
           action={<span className="feature-icon"><FlaskConical size={20} /></span>} />
         {result.metrics.length > 0 ? <div className="compare-grid">{result.metrics.map(metric => <article className="metric-card" key={metric.role}>
-          <div className="metric-role"><i className={metric.role} />{comparisonRole(metric.role)}</div><h3>{money(metric.prize - metric.cost)}</h3>
+          <div className="metric-role"><i className={metric.role} />{roleLabels[metric.role]}</div><h3>{money(metric.prize - metric.cost)}</h3>
           <span>累计模拟净额 · {metric.winIssues}/{metric.draws} 期见奖</span>
           <dl><div><dt>成本</dt><dd>{money(metric.cost)}</dd></div><div><dt>奖金</dt><dd>{money(metric.prize)}</dd></div>
             <div><dt>回本期数</dt><dd>{metric.breakEvenIssues}/{metric.draws}</dd></div>
@@ -325,7 +317,7 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
           </select></label>
           <span className="hint">显示 {visibleRows.length} 期，筛选仅影响逐期对照。{game === 'qlc' && '特别号码计入胆码命中。'}</span>
         </div>}
-        <div className="table-wrap issue-comparison"><table className="comparison-table"><thead><tr><th>期号 / 日期</th>{roles.map(role => <th key={role}>{comparisonRole(role)}净额</th>)}<th>{historical ? '明细' : '档案'}</th></tr></thead><tbody>{
+        <div className="table-wrap issue-comparison"><table className="comparison-table"><thead><tr><th>期号 / 日期</th>{roles.map(role => <th key={role}>{roleLabels[role]}净额</th>)}<th>{historical ? '明细' : '档案'}</th></tr></thead><tbody>{
           [...visibleRows].reverse().map(row => <tr key={row.issue}>
             <td><strong>{row.issue}</strong><small>{row.date}</small></td>
             {roles.map(role => <OutcomeCell key={role} game={game} showCoverage={showCoverage} value={row.results.find(item => item.role === role)} />)}
@@ -348,13 +340,17 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
   </>
 }
 
-function ExperimentReview({ name, rows, excluded }: { name: string; rows: Comparison['rows']; excluded: number }) {
-  // Compare only actual pairs of the new strategy. Prize publication does
-  // not affect number hits, and previous challenger versions stay separate.
+function Kl8StrategyReview({ rows }: { rows: Comparison['rows'] }) {
+  // Both algorithms have been used in different roles. Match the full
+  // version and cost of each role in the latest pair before summarizing.
+  const latest = rows[rows.length - 1].results
+  const primaryName = kl8PoolName(latest[0].version)
+  const challengerName = kl8PoolName(latest[1].version)
+  if (!primaryName || !challengerName) return null
   const paired = rows.flatMap(row => {
-    const primary = row.results.find(item => item.role === 'primary')
-    const challenger = row.results.find(item => item.role === 'challenger')
-    const baseline = row.results.find(item => item.role === 'baseline')
+    if (!latest.every((v, i) => row.results[i]?.role === v.role &&
+      row.results[i].version === v.version && row.results[i].cost === v.cost)) return []
+    const [primary, challenger, baseline] = row.results
     if (!primary || !challenger || !baseline || primary.cost !== challenger.cost || primary.cost !== baseline.cost) return []
     return [{ issue: row.issue, primary: primary.bestMain, challenger: challenger.bestMain, baseline: baseline.bestMain }]
   })
@@ -362,8 +358,8 @@ function ExperimentReview({ name, rows, excluded }: { name: string; rows: Compar
   const period = (label: string, values: typeof paired) => {
     const mean = (field: 'primary' | 'challenger' | 'baseline') =>
       (values.reduce((sum, row) => sum + row[field], 0) / values.length).toFixed(2)
-    const more = values.filter(row => row.challenger > row.primary).length
-    const less = values.filter(row => row.challenger < row.primary).length
+    const more = values.filter(row => row.primary > row.challenger).length
+    const less = values.filter(row => row.primary < row.challenger).length
     return <tr>
       <th scope="row">{label} · {values.length} 期<small>{values[0].issue} 至 {values[values.length - 1].issue}</small></th>
       <td>{mean('primary')}</td><td>{mean('challenger')}</td><td>{mean('baseline')}</td>
@@ -371,18 +367,19 @@ function ExperimentReview({ name, rows, excluded }: { name: string; rows: Compar
     </tr>
   }
   const split = Math.floor(paired.length / 2)
-  return <section className="panel comparison-summary" aria-label={name + '对照'}>
-    <PanelHeading title={name + '对照'} meta="每期取命中最多的一注 · 平均命中个数" />
+  const excluded = rows.length - paired.length
+  return <section className="panel comparison-summary" aria-label="单注最高命中对照">
+    <PanelHeading title="单注最高命中对照" meta={'主策略 · ' + primaryName + '　实验策略 · ' + challengerName} />
     <div className="table-wrap" tabIndex={0} role="region" aria-label="主策略与实验策略命中对比">
       <table className="comparison-table validation-table experiment-table">
-        <thead><tr><th>期次</th><th>主策略</th><th>实验</th><th>随机</th><th>实验多中 / 平 / 少中</th></tr></thead>
+        <thead><tr><th>期次</th><th>主策略</th><th>实验</th><th>随机</th><th>主推多中 / 平 / 少中</th></tr></thead>
         <tbody>{period('全部', paired)}
           {split > 0 && <>{period('前段', paired.slice(0, split))}{period('后段', paired.slice(split))}</>}
         </tbody>
       </table>
     </div>
-    <div className="hint"><Info size={16} /><span>逐期比较同档主策略和{name}的单注最高命中数，零命奖按命中 0 个计算。随机对照每期取一组。
-      {excluded > 0 && '另有 ' + excluded + ' 期使用其他版本的实验策略，单独保留在明细中。'}短期领先无法预测下期结果。</span></div>
+    <div className="hint"><Info size={16} /><span>每期取命中最多的一注，表中列出平均命中个数和主策略相对实验策略多中、持平、少中的期数。零命奖按命中 0 个计，随机对照每期取一组。
+      {excluded > 0 && '另有 ' + excluded + ' 期的策略版本或成本不同，单独保留在明细中。'}短期领先无法预测下期结果。</span></div>
   </section>
 }
 

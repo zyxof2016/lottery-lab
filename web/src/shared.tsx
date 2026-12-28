@@ -34,6 +34,17 @@ export const games: Record<Game, GameInfo> = {
 export const roleLabels: Record<Role, string> = { primary: '主策略', challenger: '实验策略', baseline: '随机对照' }
 export const roles = ['primary', 'challenger', 'baseline'] as const
 
+// Frozen tickets keep the role assigned when they were generated.
+export function kl8PoolName(version: string) {
+  if (version.startsWith('kl8-lottery-rotation-v1-')) return '多模型轮选'
+  if (version.startsWith('kl8-lottery-weighted-v1-')) return '综合加权'
+  if (version.startsWith('kl8-lottery-bankers-v1-')) return '加权胆拖'
+  if (version.startsWith('kl8-interleaved-v1-')) return '分组轮选'
+  if (version.startsWith('kl8-bands-distinct-v2-')) return '分区轮选去重'
+  if (version.startsWith('kl8-bands-v1-')) return '分区轮选'
+  if (version.startsWith('kl8-reverse-v1-')) return '反选'
+}
+
 export const pad = (value: number, game: Game) => String(value).padStart(games[game].positions.length ? 1 : 2, '0')
 export const money = (value: number | null | undefined) => value == null ? '待公布' : new Intl.NumberFormat('zh-CN', {
   style: 'currency', currency: 'CNY', minimumFractionDigits: 0, maximumFractionDigits: 2,

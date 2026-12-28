@@ -533,8 +533,11 @@ mod tests {
         assert_eq!(costs.len(), 11);
         assert_eq!(costs.last(), Some(&91_000));
         for (role, version) in [
-            (Role::Primary, "kl8-interleaved-v1-multiple-seeded-pool-v2"),
-            (Role::Challenger, "kl8-lottery-weighted-v1-multiple-pool-v2"),
+            (Role::Primary, "kl8-lottery-weighted-v1-multiple-pool-v2"),
+            (
+                Role::Challenger,
+                "kl8-interleaved-v1-multiple-seeded-pool-v2",
+            ),
         ] {
             let request = Request {
                 game: Game::Kl8,
@@ -550,10 +553,13 @@ mod tests {
             let evidence = &plan.trace.pool_evidence[0];
             assert_eq!(evidence.reference.len(), 80);
             assert_eq!(evidence.picks.len(), 4);
-            if role == Role::Primary {
-                let expected = request
-                    .rng("exposure")
-                    .sample(&(1..=80).collect::<Vec<_>>(), 3);
+            if role == Role::Challenger {
+                let expected = Request {
+                    role: Role::Primary,
+                    ..request
+                }
+                .rng("exposure")
+                .sample(&(1..=80).collect::<Vec<_>>(), 3);
                 // 15 reserved candidates make five groups of three. The
                 // first reference ticket is now spread over three rounds.
                 let mut first = [0, 5, 10].map(|index| evidence.reference[index]).to_vec();

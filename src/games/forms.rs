@@ -408,13 +408,13 @@ fn generate_structured(
 
                 let mut capped = Vec::new();
                 if paired {
-                    let order = if request.role == Role::Challenger {
+                    let order = if request.role == Role::Primary {
                         let selected = kl8_lottery::select(request.history, spec);
                         capped = selected.capped;
                         lottery_steps = Some(selected.steps);
                         selected.order
                     } else {
-                        kl8_pool::primary_order(request, &plan, form, &spec)
+                        kl8_pool::challenger_order(request, &plan, form, &spec)
                     };
                     for (number, source) in order {
                         add(number, &source);
@@ -584,7 +584,7 @@ fn generate_structured(
         }
         None => format!("{}-{}", plan.version, form.code()),
     };
-    if seeded_pool || (paired && request.role == Role::Primary) {
+    if seeded_pool || (paired && request.role == Role::Challenger) {
         plan.version.push_str("-seeded");
     }
     plan.version.push_str(STRUCTURED_VERSION);

@@ -27,9 +27,19 @@ pub(super) fn mean_best(spec: ZoneSpec) -> f64 {
     best_line_weight(spec) as f64 / manual::combinations(80, 20) as f64
 }
 
+// The original strategy uses the primary single-ticket generator and its
+// role-specific seeds. Keep those inputs stable when it runs as challenger.
+fn reference_request<'a>(request: &Request<'a>) -> Request<'a> {
+    Request {
+        role: Role::Primary,
+        ..*request
+    }
+}
+
 pub(super) fn plan(request: &Request<'_>, form: Form) -> anyhow::Result<Plan> {
-    if request.role == Role::Primary {
-        let mut plan = super::reference_plan(request)?;
+    if request.role == Role::Challenger {
+        let mut plan = super::reference_plan(&reference_request(request))?;
+        plan.role = request.role;
         if form == Form::Multiple {
             plan.name = "复式分组轮选".into();
             plan.version = "kl8-interleaved-v1".into();
@@ -41,16 +51,16 @@ pub(super) fn plan(request: &Request<'_>, form: Form) -> anyhow::Result<Plan> {
     }
     request.validate()?;
     let (name, version) = match (request.role, form) {
-        (Role::Challenger, Form::Multiple) if request.history.len() < kl8_lottery::MIN_ROTATION => {
+        (Role::Primary, Form::Multiple) if request.history.len() < kl8_lottery::MIN_ROTATION => {
             ("复式综合加权（样本不足）", "lottery-weighted-v1")
         }
-        (Role::Challenger, Form::Multiple) => ("复式多模型轮选", "lottery-rotation-v1"),
-        (Role::Challenger, _) => ("加权胆拖", "lottery-bankers-v1"),
+        (Role::Primary, Form::Multiple) => ("复式多模型轮选", "lottery-rotation-v1"),
+        (Role::Primary, _) => ("加权胆拖", "lottery-bankers-v1"),
         (_, Form::Multiple) => ("同票型随机对照", "uniform-v1"),
         _ => ("同票型随机对照", "uniform-best-line-v1"),
     };
     let trace = Trace {
-        sample_size: (request.role == Role::Challenger)
+        sample_size: (request.role == Role::Primary)
             .then_some(request.history.len().min(kl8_lottery::HISTORY)),
         ..Trace::default()
     };
@@ -62,12 +72,12 @@ pub(super) fn selection_order(role: Role, form: Form, ticket_reason: &str) -> Ve
     if role == Role::Baseline {
         steps.push("在 01 至 80 中按期次种子均匀抽取不同号码。".into());
     } else if form == Form::Multiple {
-        steps.push("主策略按新增覆盖数优先选 12 注参考票，按首次出现顺序取号。同注新号码和未入选号码分别按期次种子排序。".into());
+        steps.push("沿用单式主策略，按新增覆盖数优先选 12 注参考票，按首次出现顺序取号。同注新号码和未入选号码分别按期次种子排序。".into());
         steps.push("按本玩法最大复式规格保留候选，每组与一注选号数相同，末组可不足。先取各组第一个号码，再取各组第二个，依次轮选，减少整注复用第一组号码。".into());
     } else {
-        steps.push("为同玩法的全部复式规格留出号码。".into());
+        steps.push("为同玩法实验策略的全部复式规格留出号码。".into());
         steps.push("按 01 至 10、11 至 20 等八区分组，按期次打乱区序和区内顺序。每轮从仍有候选的区各取一个，先取胆码再取拖码。".into());
-        steps.push("若展开后有一注与主策略的 12 注单式参考票重复，从后向前找该注拖码，优先用同区未选号码替换。保持胆码和注数，找不到合适的同区号码则保留原票。".into());
+        steps.push("若展开后有一注与单式主策略的 12 注参考票重复，从后向前找该注拖码，优先用同区未选号码替换。保持胆码和注数，找不到合适的同区号码则保留原票。".into());
     }
     steps.push(ticket_reason.into());
     steps
@@ -117,13 +127,9 @@ fn avoid_reference_lines(order: &mut [Candidate], spec: &ZoneSpec, plan: &Plan) 
     }
 }
 
-fn primary_candidates(request: &Request<'_>, plan: &Plan, spec: &ZoneSpec) -> Vec<Candidate> {
-    let primary = Request {
-        role: Role::Primary,
-        ..*request
-    };
-    let mut candidates = adaptive::pool_order(&primary, plan, spec, false);
-    let mut fill = primary.rng(Form::Multiple.code());
+fn reference_candidates(request: &Request<'_>, plan: &Plan, spec: &ZoneSpec) -> Vec<Candidate> {
+    let mut candidates = adaptive::pool_order(request, plan, spec, false);
+    let mut fill = request.rng(Form::Multiple.code());
     let mut rest: Vec<_> = (1..=80).map(|n| (fill.next(), n)).collect();
     rest.sort_unstable();
     let mut seen = [false; 81];
@@ -164,7 +170,7 @@ fn band_order(request: &Request<'_>, reserved: &[Candidate]) -> Vec<Candidate> {
     drag
 }
 
-pub(super) fn primary_order(
+pub(super) fn challenger_order(
     request: &Request<'_>,
     plan: &Plan,
     form: Form,
@@ -177,7 +183,8 @@ pub(super) fn primary_order(
         .last()
         .unwrap_or(width);
 
-    let mut order = primary_candidates(request, plan, spec);
+    let reference = reference_request(request);
+    let mut order = reference_candidates(&reference, plan, spec);
     if form == Form::Multiple {
         // Deal by column within the reserved prefix. Neither the reserved
         // set nor its complement changes with the requested ticket size.
@@ -189,7 +196,7 @@ pub(super) fn primary_order(
     }
     if width >= 3 {
         order.truncate(capacity);
-        order.extend(band_order(request, &order));
+        order.extend(band_order(&reference, &order));
         if form.is_dantuo() {
             order.reverse();
             avoid_reference_lines(&mut order[..80 - capacity], spec, plan);
@@ -272,7 +279,7 @@ mod tests {
     fn deduplicated_bankers_match_the_same_custom_ticket() -> anyhow::Result<()> {
         let req = Request {
             issue: "2026210",
-            ..request("pick3", Role::Primary)
+            ..request("pick3", Role::Challenger)
         };
         let budget = budgets::list(req.game, req.play, Form::Dantuo)?
             .into_iter()
@@ -288,13 +295,14 @@ mod tests {
                 .iter()
                 .any(|p| p.source.contains("替换"))
         );
-        let singles = super::super::reference_plan(&req)?;
+        let singles = super::super::reference_plan(&reference_request(&req))?;
         assert!(preset.tickets.iter().all(|t| !singles.tickets.contains(t)));
         Ok(())
     }
 
     #[test]
-    fn all_presets_follow_rankings_and_keep_primary_banker_pools_separate() -> anyhow::Result<()> {
+    fn all_presets_follow_rankings_and_keep_challenger_banker_pools_separate() -> anyhow::Result<()>
+    {
         let history = kl8_lottery::fixture();
         for width in 1..=10 {
             let play = format!("pick{width}");
@@ -312,6 +320,15 @@ mod tests {
                     }
                     for budget in budgets::list(Game::Kl8, &play, form)? {
                         let plan = budget.resolve(&request)?.generate(&request)?;
+                        assert_eq!(plan.role, role);
+                        assert_eq!(
+                            plan.version.starts_with("kl8-lottery-"),
+                            role == Role::Primary
+                        );
+                        assert_eq!(
+                            plan.version.ends_with("-seeded-pool-v2"),
+                            role == Role::Challenger
+                        );
                         let order = &plan.trace.pool_evidence[0].reference;
                         assert_eq!(
                             order.iter().copied().collect::<BTreeSet<_>>(),
@@ -328,7 +345,7 @@ mod tests {
                             pool,
                             order[zone.fixed.len()..size].iter().copied().collect()
                         );
-                        if form.is_dantuo() && role == Role::Primary {
+                        if form.is_dantuo() && role == Role::Challenger {
                             assert_eq!(
                                 order[..8]
                                     .iter()
