@@ -1,6 +1,65 @@
 // lottery's predict/bankers.rs, specialized to KL8. Tune on 60 draws,
 // freeze the window, then test on a separate 120 draws.
-use super::{Draw, scores::Stats};
+use super::{Draw, scores::Stats, transition};
+
+// A repeat is eligible for a single banker. For two or more bankers at
+// most half can come from the latest draw, regardless of pool capacity.
+pub(super) fn repeat_limit(count: usize) -> usize {
+    (count / 2).max(1)
+}
+
+pub(super) struct RankedBankers {
+    pub picks: Vec<(u8, usize)>,
+    pub skipped: Option<u8>,
+}
+
+fn take_ranked(ranking: &[u8], latest: &[u8], count: usize, skip: Option<u8>) -> Vec<(u8, usize)> {
+    let mut repeats = 0;
+    ranking
+        .iter()
+        .enumerate()
+        .filter_map(|(rank, &n)| {
+            if Some(n) == skip {
+                return None;
+            }
+            if latest.contains(&n) {
+                if repeats >= repeat_limit(count) {
+                    return None;
+                }
+                repeats += 1;
+            }
+            Some((n, rank + 1))
+        })
+        .take(count)
+        .collect()
+}
+
+pub(super) fn ranked_bankers(history: &[Draw], count: usize) -> RankedBankers {
+    let latest = history.last().map_or(&[][..], |d| d.main.as_slice());
+    let ranking = if history.len() < 2 {
+        Stats::new(history).weighted(None)
+    } else {
+        transition(history)
+    };
+    let mut picks = take_ranked(&ranking, latest, count, None);
+    let mut skipped = None;
+    // Compare unadjusted, capped shortlists. Replaying the preceding prefix
+    // needs no archive lookup and never recursively applies substitutions.
+    if history.len() >= 3
+        && let Some(&(n, _)) = picks.iter().rev().find(|(n, _)| latest.contains(n))
+    {
+        let prior = &history[..history.len() - 1];
+        let previous = take_ranked(&transition(prior), &prior.last().unwrap().main, count, None);
+        if picks
+            .iter()
+            .all(|(a, _)| previous.iter().any(|(b, _)| a == b))
+        {
+            skipped = Some(n);
+            picks = take_ranked(&ranking, latest, count, skipped);
+        }
+    }
+    RankedBankers { picks, skipped }
+}
 
 const WINDOWS: [usize; 3] = [240, 120, 60];
 const ALPHA: f64 = 0.05 / 24.0;
@@ -35,7 +94,7 @@ impl Frequencies {
         }
     }
 
-    fn best(&self, size: usize) -> Vec<u8> {
+    fn best(&self, size: usize, latest: &[u8]) -> Vec<u8> {
         if self.pairs.is_empty() {
             let n = (1..=80)
                 .min_by_key(|&n| std::cmp::Reverse(self.singles[n]))
@@ -52,7 +111,8 @@ impl Frequencies {
         for a in 1..80 {
             for b in a + 1..=80 {
                 let next = (self.pairs[a][b], marginal[a] + marginal[b]);
-                if next > score {
+                // Apply the same two-banker constraint in tuning, validation and delivery.
+                if next > score && !(latest.contains(&(a as u8)) && latest.contains(&(b as u8))) {
                     score = next;
                     best = (a as u8, b as u8);
                 }
@@ -78,14 +138,17 @@ fn trial(history: &[Draw], periods: usize, count: usize, window: usize) -> (Vec<
     }
     let mut hits = Vec::with_capacity(periods);
     for i in start..history.len() {
-        let pick = freq.best(i.min(window));
+        let pick = freq.best(i.min(window), &history[i - 1].main);
         hits.push(pick.iter().all(|n| history[i].main.contains(n)));
         if i >= window {
             freq.update(&history[i - window], false);
         }
         freq.update(&history[i], true);
     }
-    (hits, freq.best(history.len().min(window)))
+    (
+        hits,
+        freq.best(history.len().min(window), &history.last().unwrap().main),
+    )
 }
 
 fn select_window(training: &[Draw], count: usize) -> usize {
@@ -120,14 +183,14 @@ fn tail(n: usize, hits: usize, p: f64) -> f64 {
     sum
 }
 
-pub(super) fn select(history: &[Draw], count: usize, large: bool) -> Option<(Vec<u8>, usize)> {
+pub(super) fn select(history: &[Draw], count: usize) -> Option<(Vec<u8>, usize)> {
     if count > 2 || history.len() < MIN_HISTORY {
         return None;
     }
     let start = history.len() - VALIDATION;
     let window = select_window(&history[..start], count);
     let (hits, next) = trial(history, VALIDATION, count, window);
-    // Reject before computing the legacy scores when the random-rate
+    // Reject before computing the transition rankings when the random-rate
     // test alone already rules out promotion.
     if tail(
         VALIDATION,
@@ -141,8 +204,10 @@ pub(super) fn select(history: &[Draw], count: usize, large: bool) -> Option<(Vec
     let mut blocks = [0; 3];
     for (offset, hit) in hits.into_iter().enumerate() {
         let i = start + offset;
-        let legacy = Stats::new(&history[..i]).legacy(large);
-        let old_hit = legacy[..count].iter().all(|n| history[i].main.contains(n));
+        let old_hit = ranked_bankers(&history[..i], count)
+            .picks
+            .iter()
+            .all(|(n, _)| history[i].main.contains(n));
         if hit && !old_hit {
             wins += 1;
             blocks[offset / 40] += 1;
@@ -155,4 +220,21 @@ pub(super) fn select(history: &[Draw], count: usize, large: bool) -> Option<(Vec
         && tail(wins + losses, wins, 0.5) <= ALPHA
         && blocks.iter().filter(|&&v| v > 0).count() >= 2)
         .then_some((next, window))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frequency_screen_skips_a_top_pair_when_both_are_repeats() {
+        let mut freq = Frequencies {
+            singles: [0; 81],
+            pairs: vec![[0; 81]; 81],
+        };
+        freq.pairs[1][2] = 30;
+        freq.pairs[2][3] = 25;
+        assert_eq!(freq.best(60, &[1]), [1, 2]);
+        assert_eq!(freq.best(60, &[1, 2]), [2, 3]);
+    }
 }

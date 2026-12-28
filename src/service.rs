@@ -1124,7 +1124,7 @@ mod tests {
 
         let live = preview()?.unwrap();
         assert!(!live.frozen);
-        assert!(live.plan.version.starts_with("kl8-lottery-bankers-v1-"));
+        assert!(live.plan.version.starts_with("kl8-transition-bankers-v2-"));
         assert_eq!(live.plan.trace.sample_size, Some(1030));
         assert!(live.tier.is_some());
         assert!(live.plan.base_count.is_none() && live.plan.retention.is_none());

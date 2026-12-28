@@ -174,7 +174,7 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
     if (plan?.role === item) name = kl8PoolName(plan.version)
     else if (!preview?.frozen) {
       if (item === 'challenger') name = form === 'multiple' ? '分组轮选' : '分区轮选去重'
-      else if (form !== 'multiple') name = '加权胆拖'
+      else if (form !== 'multiple') name = '转移评分胆拖'
       else name = overview && overview.drawCount < 100 ? '综合加权' : '多模型轮选'
     }
     return name ? roleLabels[item] + ' · ' + name : roleLabels[item]
@@ -252,6 +252,7 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
           <Kl8Coverage key={[play, form, plan.cost, selectedSizes].join('/')} plan={plan} zone={plan.structure.zones[0]} params={params} apply={update} />}
         {kl8Pool && role !== 'baseline' && <div className="strategy-choice">
           <span>{fullPool ? '本档已选满 80 个号码，主策略和实验策略覆盖相同。'
+            : plan.version.startsWith('kl8-transition-bankers-v2-') ? '单胆允许重号，多胆最多一半来自上期开奖。具体排序见下方推荐理由。'
             : plan.version.startsWith('kl8-lottery-') ? '按 lottery 快8推荐规则选号，使用此前 ' + plan.trace.sampleSize + ' 期开奖。'
               : preview.frozen ? '本期保留冻结时的策略和号码。'
                 : '与同档主策略的规格和成本相同。'}</span>

@@ -55,7 +55,7 @@ pub(super) fn plan(request: &Request<'_>, form: Form) -> anyhow::Result<Plan> {
             ("复式综合加权（样本不足）", "lottery-weighted-v1")
         }
         (Role::Primary, Form::Multiple) => ("复式多模型轮选", "lottery-rotation-v1"),
-        (Role::Primary, _) => ("加权胆拖", "lottery-bankers-v1"),
+        (Role::Primary, _) => ("转移评分胆拖", "transition-bankers-v2"),
         (_, Form::Multiple) => ("同票型随机对照", "uniform-v1"),
         _ => ("同票型随机对照", "uniform-best-line-v1"),
     };
@@ -321,10 +321,12 @@ mod tests {
                     for budget in budgets::list(Game::Kl8, &play, form)? {
                         let plan = budget.resolve(&request)?.generate(&request)?;
                         assert_eq!(plan.role, role);
-                        assert_eq!(
-                            plan.version.starts_with("kl8-lottery-"),
-                            role == Role::Primary
-                        );
+                        let prefix = if form.is_dantuo() {
+                            "kl8-transition-bankers-v2-"
+                        } else {
+                            "kl8-lottery-rotation-v1-"
+                        };
+                        assert_eq!(plan.version.starts_with(prefix), role == Role::Primary);
                         assert_eq!(
                             plan.version.ends_with("-seeded-pool-v2"),
                             role == Role::Challenger
@@ -345,7 +347,11 @@ mod tests {
                             pool,
                             order[zone.fixed.len()..size].iter().copied().collect()
                         );
-                        if form.is_dantuo() && role == Role::Challenger {
+                        if form.is_dantuo() && role == Role::Primary {
+                            let latest = &history.last().unwrap().main;
+                            let repeats = zone.fixed.iter().filter(|n| latest.contains(n)).count();
+                            assert!(repeats <= (zone.fixed.len() / 2).max(1));
+                        } else if form.is_dantuo() {
                             assert_eq!(
                                 order[..8]
                                     .iter()
