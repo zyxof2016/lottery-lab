@@ -22,7 +22,16 @@ use std::{
     time::Duration,
 };
 
-const PLAN_HISTORY: usize = 90;
+pub const MAX_REPLAY: usize = 50;
+
+fn plan_history(game: Game, form: Form) -> usize {
+    if game == Game::Kl8 && form != Form::Single {
+        games::forms::KL8_HISTORY
+    } else {
+        90
+    }
+}
+
 const MIN_REPLAY_HISTORY: usize = 10;
 
 #[derive(Clone, Default, Serialize)]
@@ -207,10 +216,19 @@ impl Lab {
         let lab = self.clone();
         let (count, _) =
             tokio::task::spawn_blocking(move || lab.store()?.draw_counts(game)).await??;
-        let draws = self
-            .official
-            .history(game, if count < 100 { 120 } else { 35 })
-            .await?;
+        let regular = if count < 100 { 120 } else { 35 };
+        let backfill = games::forms::KL8_HISTORY + MAX_REPLAY;
+        let draws = if game == Game::Kl8 && count < backfill {
+            match self.official.history(game, backfill).await {
+                Ok(draws) => draws,
+                Err(error) => {
+                    eprintln!("快乐8历史补录失败，继续同步近期数据 {error:#}");
+                    self.official.history(game, regular).await?
+                }
+            }
+        } else {
+            self.official.history(game, regular).await?
+        };
         let lab = self.clone();
         tokio::task::spawn_blocking(move || lab.store()?.ingest(&draws, Utc::now())).await?
     }
@@ -283,7 +301,7 @@ impl Lab {
         if let Some(reason) = games::forms::recommendation_block(game, play, form) {
             anyhow::bail!(reason);
         }
-        let history = self.history(game, PLAN_HISTORY)?;
+        let history = self.history(game, plan_history(game, form))?;
         let Some(latest) = history.last() else {
             return Ok(None);
         };
@@ -369,16 +387,11 @@ impl Lab {
 
     fn freeze_game(&self, game: Game, now: impl Fn() -> DateTime<Utc>) -> anyhow::Result<()> {
         let at = now();
-        let records = self.store()?.history(game, PLAN_HISTORY)?;
-        let input_revisions = records
-            .iter()
-            .map(|row| (row.draw.issue.clone(), row.revision))
-            .collect();
-        let history: Vec<_> = records.into_iter().rev().map(|row| row.draw).collect();
-        let Some(latest) = history.last() else {
+        // Avoid loading the entire KL8 window on every scheduler tick.
+        let Some(latest) = self.store()?.history(game, 1)?.pop() else {
             return Ok(());
         };
-        let Some(issue) = self.calendar.next(latest) else {
+        let Some(issue) = self.calendar.next(&latest.draw) else {
             return Ok(());
         };
         if at < issue.freeze_at
@@ -388,6 +401,20 @@ impl Lab {
             return Ok(());
         }
 
+        let records = self
+            .store()?
+            .history(game, plan_history(game, Form::Multiple))?;
+        if records
+            .first()
+            .is_none_or(|r| r.draw.issue != latest.draw.issue)
+        {
+            return Ok(());
+        }
+        let input_revisions = records
+            .iter()
+            .map(|row| (row.draw.issue.clone(), row.revision))
+            .collect();
+        let history: Vec<_> = records.into_iter().rev().map(|row| row.draw).collect();
         let mut plans = Vec::new();
         for (play, _) in game.plays() {
             for (form, _) in games::forms::options(game, &play) {
@@ -399,7 +426,7 @@ impl Lab {
                         count: ARCHIVE_TICKETS,
                         role: Role::Primary,
                         sample: 0,
-                        history: &history,
+                        history: &history[history.len().saturating_sub(plan_history(game, form))..],
                     };
                     let budget = budget.resolve(&request)?;
                     for role in Role::ALL {
@@ -412,7 +439,7 @@ impl Lab {
         let capture = Capture {
             issue,
             frozen_at: at,
-            input_issue: latest.issue.clone(),
+            input_issue: latest.draw.issue,
             input_digest: digest(&serde_json::to_vec(&history)?),
             input_revisions,
             rule_version,
@@ -495,11 +522,12 @@ impl Lab {
         let historical = matches!(&scope, ReviewScope::Historical(_));
         match scope {
             ReviewScope::Historical(budget) => {
-                let history = self.history(game, limit + PLAN_HISTORY)?;
+                let window = plan_history(game, budget.form);
+                let history = self.history(game, limit + window)?;
                 let first = history.len().saturating_sub(limit).max(MIN_REPLAY_HISTORY);
                 for index in first..history.len() {
                     let draw = &history[index];
-                    let start = index.saturating_sub(PLAN_HISTORY);
+                    let start = index.saturating_sub(window);
                     let request =
                         replay_request(play, Role::Baseline, draw, &history[start..index]);
                     let budget = budget.resolve(&request)?;
@@ -571,7 +599,8 @@ impl Lab {
         role: Role,
         limit: usize,
     ) -> anyhow::Result<Option<ReplayDetail>> {
-        let mut records = self.store()?.history(game, limit + PLAN_HISTORY)?;
+        let window = plan_history(game, budget.form);
+        let mut records = self.store()?.history(game, limit + window)?;
         records.reverse();
         let first = records.len().saturating_sub(limit).max(MIN_REPLAY_HISTORY);
         let Some(index) = (first..records.len()).find(|&i| records[i].draw.issue == issue) else {
@@ -581,7 +610,7 @@ impl Lab {
         let history: Vec<_> = records
             .into_iter()
             .take(index)
-            .skip(index.saturating_sub(PLAN_HISTORY))
+            .skip(index.saturating_sub(window))
             .map(|row| row.draw)
             .collect();
         let request = replay_request(play, role, &draw.draw, &history);
@@ -1015,16 +1044,25 @@ mod tests {
     }
 
     #[test]
-    fn preview_freeze_and_replay_match_for_kl8_bankers_and_reverse_multiples() -> anyhow::Result<()>
+    fn preview_freeze_and_replay_match_for_kl8_bankers_and_rotation_multiples() -> anyhow::Result<()>
     {
         let lab = lab_fixture()?;
         let game = Game::Kl8;
-        let history = (0..10)
-            .map(|index| Draw {
+        let end = NaiveDate::from_ymd_opt(2026, 12, 13).unwrap();
+        let history = (0..1031)
+            .rev()
+            .map(|offset| end - chrono::Days::new(offset))
+            .map(|date| Draw {
                 game,
-                issue: game.issue_for(2026, 324 + index),
-                date: NaiveDate::from_ymd_opt(2026, 12, 4 + index).unwrap(),
-                main: (1..=20).collect(),
+                issue: game.issue_for(date.year(), date.ordinal()),
+                date,
+                main: {
+                    let mut numbers: Vec<_> = (0..20)
+                        .map(|k| 1 + ((date.ordinal() * 3 + k) % 80) as u8)
+                        .collect();
+                    numbers.sort_unstable();
+                    numbers
+                },
                 extra: vec![],
                 special: None,
                 prizes: BTreeMap::new(),
@@ -1046,7 +1084,7 @@ mod tests {
             )
         };
         let multiple = budgets::list(game, "pick5", Form::Multiple)?.remove(1);
-        let reverse_preview = || {
+        let rotation_preview = || {
             lab.preview(
                 game,
                 "pick5",
@@ -1056,10 +1094,33 @@ mod tests {
                 PreviewSizing::Budget(&multiple),
             )
         };
-        let reverse = reverse_preview()?.unwrap();
-        assert!(!reverse.frozen);
-        assert_eq!(reverse.plan.trace.reverse_overlap, Some(0));
-        assert!(reverse.plan.version.starts_with("kl8-reverse-v1-"));
+        let rotation = rotation_preview()?.unwrap();
+        assert!(!rotation.frozen);
+        assert_eq!(rotation.plan.trace.reverse_overlap, None);
+        assert_eq!(rotation.plan.trace.sample_size, Some(1030));
+        let experimental = lab
+            .preview(
+                game,
+                "pick10",
+                Form::Dantuo,
+                ARCHIVE_TICKETS,
+                Role::Challenger,
+                PreviewSizing::Budget(&budget),
+            )?
+            .unwrap();
+        assert!(
+            experimental
+                .plan
+                .version
+                .starts_with("kl8-lottery-bankers-v1-")
+        );
+        assert_eq!(experimental.plan.trace.sample_size, Some(1030));
+        assert!(
+            rotation
+                .plan
+                .version
+                .starts_with("kl8-lottery-rotation-v1-")
+        );
 
         let live = preview()?.unwrap();
         assert!(!live.frozen);
@@ -1077,10 +1138,22 @@ mod tests {
         let expected = serde_json::to_value(budget.resolve(&request)?.generate(&request)?)?;
         assert_eq!(serde_json::to_value(&live.plan)?, expected);
         lab.freeze_game(game, || next.freeze_at)?;
-        let reverse_frozen = reverse_preview()?.unwrap();
-        assert!(reverse_frozen.frozen);
-        assert_eq!(reverse_frozen.plan.tickets, reverse.plan.tickets);
-        assert_eq!(reverse_frozen.plan.trace.reverse_overlap, Some(0));
+        let rotation_frozen = rotation_preview()?.unwrap();
+        assert!(rotation_frozen.frozen);
+        assert_eq!(rotation_frozen.plan.tickets, rotation.plan.tickets);
+        assert_eq!(rotation_frozen.plan.trace.sample_size, Some(1030));
+        let bankers = lab
+            .preview(
+                game,
+                "pick10",
+                Form::Dantuo,
+                ARCHIVE_TICKETS,
+                Role::Challenger,
+                PreviewSizing::Budget(&budget),
+            )?
+            .unwrap();
+        assert!(bankers.frozen);
+        assert_eq!(bankers.plan.tickets, experimental.plan.tickets);
         let frozen = preview()?.unwrap();
         assert!(frozen.frozen);
         assert_eq!(serde_json::to_value(&frozen.plan)?, expected);
@@ -1094,6 +1167,7 @@ mod tests {
             .unwrap()
             .archive
             .capture;
+        assert_eq!(capture.input_revisions.len(), 1030);
         assert!(capture.plans.iter().all(|p| p.base_count.is_none()
             && p.retention.is_none()
             && !(p.play == "pick2" && p.form.is_dantuo())));
@@ -1123,7 +1197,11 @@ mod tests {
         let replayed = lab
             .replay(game, &next.issue, "pick5", &multiple, Role::Challenger, 10)?
             .unwrap();
-        assert_eq!(replayed.plan.tickets, reverse.plan.tickets);
+        assert_eq!(replayed.plan.tickets, rotation.plan.tickets);
+        let replayed_bankers = lab
+            .replay(game, &next.issue, "pick10", &budget, Role::Challenger, 10)?
+            .unwrap();
+        assert_eq!(replayed_bankers.plan.tickets, experimental.plan.tickets);
         let paired = lab.compare(
             game,
             "pick5",
@@ -1137,7 +1215,7 @@ mod tests {
             paired.rows[0].results[1].best_main,
             replayed.result.best_main
         );
-        assert_eq!(paired.rows[0].results[1].version, reverse.plan.version);
+        assert_eq!(paired.rows[0].results[1].version, rotation.plan.version);
         let pending = lab.compare(game, "pick10", scope(), 10)?;
         assert!(pending.rows[0].results[0].prize.is_none());
         draw.prizes = (0..=10).map(|hits| (format!("x10z{hits}"), 300)).collect();
@@ -1153,7 +1231,10 @@ mod tests {
         assert_eq!(serde_json::to_value(replay.plan)?, expected);
         assert_eq!(replay.result.prize, original.prize);
         let historical = lab.compare(game, "pick10", ReviewScope::Historical(budget), 10)?;
-        assert_eq!(historical.rows[0].results[0].prize, original.prize);
+        assert_eq!(
+            historical.rows.last().unwrap().results[0].prize,
+            original.prize
+        );
         Ok(())
     }
 

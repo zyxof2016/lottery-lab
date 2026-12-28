@@ -675,7 +675,7 @@ async fn comparison(State(lab): State<Arc<Lab>>, Query(query): Query<CompareQuer
             query.game,
             &play,
             scope,
-            query.limit.unwrap_or(20).clamp(1, 50),
+            query.limit.unwrap_or(20).clamp(1, service::MAX_REPLAY),
         )?;
         Ok(Json(result.as_ref()).into_response())
     })
@@ -697,7 +697,7 @@ async fn replay(
                 &play,
                 &budget,
                 query.role.unwrap_or(Role::Primary),
-                query.limit.unwrap_or(20).clamp(1, 50),
+                query.limit.unwrap_or(20).clamp(1, service::MAX_REPLAY),
             )?
             .ok_or_else(|| {
                 ApiError(StatusCode::NOT_FOUND, "该期不在当前历史回放范围内。".into())

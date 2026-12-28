@@ -6,7 +6,9 @@ use crate::domain::{
 use std::collections::{BTreeMap, BTreeSet};
 
 mod fc3d_pool;
+mod kl8_lottery;
 mod kl8_pool;
+pub use kl8_lottery::HISTORY as KL8_HISTORY;
 pub mod manual;
 pub mod sizing;
 mod ssq_pool;
@@ -370,8 +372,7 @@ fn generate_structured(
     let scored = matches!(request.game, Game::Fc3d | Game::Ssq) && request.role != Role::Baseline;
     let kl8 = request.game == Game::Kl8;
     let paired = kl8 && request.role != Role::Baseline;
-    let reverse_overlap =
-        (kl8 && form == Form::Multiple).then(|| (2 * specs[0].total).saturating_sub(80));
+    let mut lottery_steps = None;
     let best_mean = kl8.then(|| kl8_pool::mean_best(specs[0]));
     let seeded_pool =
         kind == StructureKind::Sets && !scored && !kl8 && request.role != Role::Baseline;
@@ -405,8 +406,17 @@ fn generate_structured(
                     }
                 };
 
+                let mut capped = Vec::new();
                 if paired {
-                    for (number, source) in kl8_pool::order(request, &plan, form, &spec)? {
+                    let order = if request.role == Role::Challenger {
+                        let selected = kl8_lottery::select(request.history, spec);
+                        capped = selected.capped;
+                        lottery_steps = Some(selected.steps);
+                        selected.order
+                    } else {
+                        kl8_pool::primary_order(request, &plan, form, &spec)
+                    };
+                    for (number, source) in order {
                         add(number, &source);
                     }
                 } else if seeded_pool {
@@ -461,7 +471,7 @@ fn generate_structured(
                     label: spec.label.into(),
                     picks,
                     reference,
-                    capped: vec![],
+                    capped,
                 });
                 values.sort_unstable();
                 pool.sort_unstable();
@@ -538,14 +548,6 @@ fn generate_structured(
             });
         }
     }
-    if request.role == Role::Challenger
-        && let Some(overlap) = reverse_overlap
-    {
-        let size = structure.zones[0].pool.len();
-        reasons.push(format!(
-            "反选与同档主策略各选 {size} 个号码，重叠 {overlap} 个。两张票分别完整展开，成本相同。"
-        ));
-    }
     let ticket_reason = match kind {
         StructureKind::Positions => "从每个对应位置取一个数字，顺序与原位置一致。",
         StructureKind::Group3 => "选出的两个不同数字各轮流作为重号，形成两注组选3。",
@@ -591,7 +593,14 @@ fn generate_structured(
     plan.reasons = reasons;
     plan.ticket_reasons = vec![ticket_reason.into(); count];
     let mut order = match request.game {
-        Game::Kl8 => kl8_pool::selection_order(request.role, form, ticket_reason),
+        Game::Kl8 => {
+            if let Some(mut steps) = lottery_steps {
+                steps.push(ticket_reason.into());
+                steps
+            } else {
+                kl8_pool::selection_order(request.role, form, ticket_reason)
+            }
+        }
         Game::Fc3d if scored => fc3d_pool::selection_order(request, automatic, ticket_reason),
         Game::Ssq if scored => ssq_pool::selection_order(request.role, automatic, ticket_reason),
         _ => selection_order(request.game, request.role, Some(ticket_reason)),
@@ -626,7 +635,6 @@ fn generate_structured(
         );
     }
     plan.trace = Trace {
-        reverse_overlap,
         expected_best_main: best_mean,
         selection_order: order,
         sample_size: plan.trace.sample_size,

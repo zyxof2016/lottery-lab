@@ -1,6 +1,6 @@
 use super::{
-    Form, MAX_RECOMMENDED_COST, Plan, Request, Role, Trace, ZoneSpec, manual,
-    sizing::{adaptive, budgets},
+    Form, MAX_RECOMMENDED_COST, Plan, Request, Role, Trace, ZoneSpec, kl8_lottery, manual,
+    sizing::adaptive,
 };
 
 pub(super) const SHAPE_RULE: &str =
@@ -39,27 +39,22 @@ pub(super) fn plan(request: &Request<'_>, form: Form) -> anyhow::Result<Plan> {
         }
         return Ok(plan);
     }
-    if request.role == Role::Challenger && form == Form::Multiple {
-        // A standalone experimental preview must reproduce the same primary
-        // candidates as the paired replay, including non-default custom sizes.
-        let mut plan = super::reference_plan(&Request {
-            role: Role::Primary,
-            ..*request
-        })?;
-        plan.role = Role::Challenger;
-        plan.name = "复式反选实验".into();
-        plan.version = "kl8-reverse-v1".into();
-        return Ok(plan);
-    }
     request.validate()?;
-    let (name, version) = if request.role == Role::Challenger {
-        ("分区轮选", "bands-v1")
-    } else if form.is_dantuo() {
-        ("同票型随机对照", "uniform-best-line-v1")
-    } else {
-        ("同票型随机对照", "uniform-v1")
+    let (name, version) = match (request.role, form) {
+        (Role::Challenger, Form::Multiple) if request.history.len() < kl8_lottery::MIN_ROTATION => {
+            ("复式综合加权（样本不足）", "lottery-weighted-v1")
+        }
+        (Role::Challenger, Form::Multiple) => ("复式多模型轮选", "lottery-rotation-v1"),
+        (Role::Challenger, _) => ("加权胆拖", "lottery-bankers-v1"),
+        (_, Form::Multiple) => ("同票型随机对照", "uniform-v1"),
+        _ => ("同票型随机对照", "uniform-best-line-v1"),
     };
-    Ok(request.plan(name, version, vec![], vec![], vec![], Trace::default()))
+    let trace = Trace {
+        sample_size: (request.role == Role::Challenger)
+            .then_some(request.history.len().min(kl8_lottery::HISTORY)),
+        ..Trace::default()
+    };
+    Ok(request.plan(name, version, vec![], vec![], vec![], trace))
 }
 
 pub(super) fn selection_order(role: Role, form: Form, ticket_reason: &str) -> Vec<String> {
@@ -68,21 +63,11 @@ pub(super) fn selection_order(role: Role, form: Form, ticket_reason: &str) -> Ve
         steps.push("在 01 至 80 中按期次种子均匀抽取不同号码。".into());
     } else if form == Form::Multiple {
         steps.push("主策略按新增覆盖数优先选 12 注参考票，按首次出现顺序取号。同注新号码和未入选号码分别按期次种子排序。".into());
-        if role == Role::Primary {
-            steps.push("按本玩法最大复式规格保留候选，每组与一注选号数相同，末组可不足。先取各组第一个号码，再取各组第二个，依次轮选，减少整注复用第一组号码。".into());
-        }
-        if role == Role::Challenger {
-            steps.push("选二至选十排除同玩法主策略的全部复式候选，再按分区轮选顺序取号。选一从主策略候选末尾的 40 个号码轮选，超过 40 个时从后向前补齐。".into());
-            steps.push("反选从上一个较小预设结束的位置接着取，候选用完后从头继续。自定义与同规格预设取号一致。".into());
-        }
+        steps.push("按本玩法最大复式规格保留候选，每组与一注选号数相同，末组可不足。先取各组第一个号码，再取各组第二个，依次轮选，减少整注复用第一组号码。".into());
     } else {
-        if role == Role::Primary {
-            steps.push("为同玩法的全部复式规格留出号码。".into());
-        }
+        steps.push("为同玩法的全部复式规格留出号码。".into());
         steps.push("按 01 至 10、11 至 20 等八区分组，按期次打乱区序和区内顺序。每轮从仍有候选的区各取一个，先取胆码再取拖码。".into());
-        if role == Role::Primary {
-            steps.push("若展开后有一注与主策略的 12 注单式参考票重复，从后向前找该注拖码，优先用同区未选号码替换。保持胆码和注数，找不到合适的同区号码则保留原票。".into());
-        }
+        steps.push("若展开后有一注与主策略的 12 注单式参考票重复，从后向前找该注拖码，优先用同区未选号码替换。保持胆码和注数，找不到合适的同区号码则保留原票。".into());
     }
     steps.push(ticket_reason.into());
     steps
@@ -179,12 +164,12 @@ fn band_order(request: &Request<'_>, reserved: &[Candidate]) -> Vec<Candidate> {
     drag
 }
 
-pub(super) fn order(
+pub(super) fn primary_order(
     request: &Request<'_>,
     plan: &Plan,
     form: Form,
     spec: &ZoneSpec,
-) -> anyhow::Result<Vec<Candidate>> {
+) -> Vec<Candidate> {
     let width = spec.fixed + spec.take;
     let max_lines = MAX_RECOMMENDED_COST / crate::games::unit_cost(request.game, request.play);
     let capacity = (width..=80)
@@ -192,16 +177,8 @@ pub(super) fn order(
         .last()
         .unwrap_or(width);
 
-    if form == Form::Multiple && request.role == Role::Challenger {
-        return reverse_order(request, plan, spec, capacity);
-    }
-
-    let mut order = if request.role == Role::Primary {
-        primary_candidates(request, plan, spec)
-    } else {
-        Vec::new()
-    };
-    if form == Form::Multiple && request.role == Role::Primary {
+    let mut order = primary_candidates(request, plan, spec);
+    if form == Form::Multiple {
         // Deal by column within the reserved prefix. Neither the reserved
         // set nor its complement changes with the requested ticket size.
         let mut columns = vec![Vec::new(); width];
@@ -215,47 +192,10 @@ pub(super) fn order(
         order.extend(band_order(request, &order));
         if form.is_dantuo() {
             order.reverse();
-            if request.role == Role::Primary {
-                avoid_reference_lines(&mut order[..80 - capacity], spec, plan);
-            }
+            avoid_reference_lines(&mut order[..80 - capacity], spec, plan);
         }
     }
-    Ok(order)
-}
-
-fn reverse_order(
-    request: &Request<'_>,
-    plan: &Plan,
-    spec: &ZoneSpec,
-    capacity: usize,
-) -> anyhow::Result<Vec<Candidate>> {
-    let main = primary_candidates(request, plan, spec);
-    let mut order = if spec.take == 1 {
-        // The last 40 are always available through size 40. Beyond that
-        // include every unselected number and only the unavoidable repeats.
-        main.into_iter()
-            .rev()
-            .map(|(n, _)| (n, "从主策略候选末尾反选".into()))
-            .collect()
-    } else {
-        // Capacity is at most 32 for picks 2..10. Stable partition of the
-        // first 2 * capacity leaves the tail used by banker plans untouched.
-        let mut alternate = band_order(request, &[]);
-        alternate[..2 * capacity]
-            .sort_by_key(|(n, _)| main[..capacity].iter().any(|(v, _)| n == v));
-        alternate
-    };
-    // Advance by the actual smaller pool sizes, including across gaps in
-    // the menu. The same configuration always uses the same starting point.
-    let window = capacity.min(40);
-    let offset = budgets::list(request.game, request.play, Form::Multiple)?
-        .into_iter()
-        .filter_map(|tier| tier.option.pool_size)
-        .take_while(|&size| size < spec.total)
-        .sum::<usize>()
-        % window;
-    order[..window].rotate_left(offset);
-    Ok(order)
+    order
 }
 
 #[cfg(test)]
@@ -265,6 +205,7 @@ mod tests {
         domain::Game,
         games::forms::{SizingMode, generate_sized, sizing},
     };
+    use sizing::budgets;
     use std::collections::BTreeSet;
 
     #[test]
@@ -353,12 +294,16 @@ mod tests {
     }
 
     #[test]
-    fn all_presets_keep_bankers_separate_and_reverse_the_main_pool() -> anyhow::Result<()> {
+    fn all_presets_follow_rankings_and_keep_primary_banker_pools_separate() -> anyhow::Result<()> {
+        let history = kl8_lottery::fixture();
         for width in 1..=10 {
             let play = format!("pick{width}");
             let mut pools = Vec::new();
             for role in [Role::Primary, Role::Challenger] {
-                let request = request(&play, role);
+                let request = Request {
+                    history: &history,
+                    ..request(&play, role)
+                };
                 let mut multiples = Vec::new();
                 let mut banker_union = BTreeSet::new();
                 for form in [Form::Multiple, Form::Dantuo] {
@@ -383,7 +328,7 @@ mod tests {
                             pool,
                             order[zone.fixed.len()..size].iter().copied().collect()
                         );
-                        if form.is_dantuo() {
+                        if form.is_dantuo() && role == Role::Primary {
                             assert_eq!(
                                 order[..8]
                                     .iter()
@@ -393,7 +338,7 @@ mod tests {
                                 8
                             );
                             banker_union.extend(order[..size].iter().copied());
-                        } else {
+                        } else if !form.is_dantuo() {
                             multiples.push(pool);
                         }
                     }
@@ -401,25 +346,24 @@ mod tests {
                 assert!(multiples.iter().all(|pool| pool.is_disjoint(&banker_union)));
                 pools.push(multiples);
             }
-            for (main, reverse) in pools[0].iter().zip(&pools[1]) {
-                assert_eq!(main.len(), reverse.len());
-                assert_eq!(
-                    main.intersection(reverse).count(),
-                    (2 * main.len()).saturating_sub(80)
-                );
+            for (main, experimental) in pools[0].iter().zip(&pools[1]) {
+                assert_eq!(main.len(), experimental.len());
             }
         }
         Ok(())
     }
 
     #[test]
-    fn reverse_presets_rotate_while_primary_and_custom_stay_consistent() -> anyhow::Result<()> {
+    fn larger_compound_presets_extend_the_same_order_as_custom_tickets() -> anyhow::Result<()> {
+        let history = kl8_lottery::fixture();
         for width in 1..=10 {
             let play = format!("pick{width}");
             let budgets = budgets::list(Game::Kl8, &play, Form::Multiple)?;
-            let capacity = budgets.last().unwrap().option.pool_size.unwrap();
             for role in [Role::Primary, Role::Challenger] {
-                let request = request(&play, role);
+                let request = Request {
+                    history: &history,
+                    ..request(&play, role)
+                };
                 let mut prior = BTreeSet::new();
                 for budget in &budgets {
                     let preset = budget.resolve(&request)?.generate(&request)?;
@@ -429,14 +373,7 @@ mod tests {
                         .iter()
                         .copied()
                         .collect::<BTreeSet<_>>();
-                    if role == Role::Primary {
-                        assert!(prior.is_subset(&pool));
-                    } else if size <= 40 {
-                        assert_eq!(
-                            pool.intersection(&prior).count(),
-                            (size + prior.len()).saturating_sub(capacity.min(40))
-                        );
-                    }
+                    assert!(prior.is_subset(&pool));
                     prior = pool;
                     let selection =
                         sizing::prepare(Game::Kl8, &play, Form::Multiple, &format!("0:{size}"))?;

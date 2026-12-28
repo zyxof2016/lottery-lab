@@ -230,7 +230,7 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
     extend_presets(&mut presets, basic_only, form, &options, 2);
     if game == Game::Kl8 && form.is_dantuo() {
         // These additions are independent tickets. Never replace a selected
-        // price, the default shape, or the multiple menu used by reverse_order.
+        // price, the default shape, or the multiple menu.
         let additions = coverage::banker_tiers(play, presets.keys().copied())?;
         for (spec, count) in additions {
             presets
@@ -534,7 +534,7 @@ mod tests {
         assert_eq!(costs.last(), Some(&91_000));
         for (role, version) in [
             (Role::Primary, "kl8-interleaved-v1-multiple-seeded-pool-v2"),
-            (Role::Challenger, "kl8-reverse-v1-multiple-pool-v2"),
+            (Role::Challenger, "kl8-lottery-weighted-v1-multiple-pool-v2"),
         ] {
             let request = Request {
                 game: Game::Kl8,
