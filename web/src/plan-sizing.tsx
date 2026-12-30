@@ -1,7 +1,27 @@
 import { useState, type FormEvent } from 'react'
-import { Sparkles } from 'lucide-react'
+import { ChevronDown, Sparkles } from 'lucide-react'
 import { Empty, money, PanelHeading, useRemote } from './shared'
-import type { Form, Game, TicketStructure } from './types'
+import type { BankerChoice, Form, Game, TicketStructure } from './types'
+
+export function BankerOptions({ game, choices, cost, open, apply }: {
+  game: Game; choices: BankerChoice[]; cost: number; open: boolean; apply: (sizes: string) => void
+}) {
+  const [current, ...others] = choices
+  if (!current) return null
+  const rate = (value: number) => (value * 100).toFixed(value < 0.01 ? 4 : 2) + '%'
+  return <details className="ticket-coverage banker-options" open={open}>
+    <summary><strong>胆码命中对照</strong><span>至少一胆 {rate(current.anyHit)} · 全中 {rate(current.allHit)}</span><ChevronDown size={16} /></summary>
+    <p>按均匀开奖计算。{game === 'qlc' ? '七乐彩特别号计入中胆。' : game === 'dlt' ? '前后区分别核对，双区全中需要两区的胆码都开出。' : ''}
+      同一区每个号码的理论命中率相同，中胆不保证中奖。</p>
+    {choices.map(c => <div className="coverage-result" key={c.sizes}>
+      <div><strong>{c === current && '当前 · '}{c.label}</strong>
+        {c !== current && <button className="text-button" aria-label={'预览 ' + c.label} onClick={() => apply(c.sizes)}>预览此规格</button>}
+      </div>
+      <div><span>至少命中一胆 <b>{rate(c.anyHit)}</b></span><span>全部 {c.count} 胆命中 <b>{rate(c.allHit)}</b></span></div>
+    </div>)}
+    <p>{money(cost)} 同票型{others.length ? '按每种胆码数展示一种规格。切换后按自定义个数重新选号，模拟成本不变。' : '只有这一种胆码数。'}</p>
+  </details>
+}
 
 type Zone = {
   label: string; range: number; totalMin: number; totalMax: number

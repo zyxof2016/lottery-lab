@@ -48,11 +48,6 @@ impl Official {
             } else {
                 game.code()
             };
-            let count = if game == Game::Qlc {
-                if count >= 100 { 100 } else { 50 }
-            } else {
-                count
-            };
             let value: Value = self
                 .client
                 .get(WELFARE_DATA)

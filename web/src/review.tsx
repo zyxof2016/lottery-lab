@@ -288,6 +288,8 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
             {showCoverage && <CoverageStats rows={rows} role={metric.role} reference={budget?.expectedBestMain} />}
             {zeroPrize && <div><dt>有正向命中奖的期数</dt><dd>{metric.positiveWinIssues}/{metric.draws}</dd></div>}
             {metric.bankers && <>
+              <div><dt>胆码命中率</dt><dd>{metric.bankers.hits}/{metric.bankers.total} 个 · {(metric.bankers.hits * 100 / metric.bankers.total).toFixed(2)}%</dd></div>
+              <div><dt>胆码全中</dt><dd>{metric.bankers.allHit}/{metric.bankers.draws} 期</dd></div>
               <div><dt>胆码全未中</dt><dd>{metric.bankers.missed}/{metric.bankers.draws} 期</dd></div>
               {metric.bankers.missed > 0 && <>
                 <div><dt>{zeroPrize ? '其中有正向命中奖' : '其中见奖'}</dt><dd>{metric.bankers.positiveWins} 期</dd></div>
@@ -301,7 +303,7 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
             {!historical && metric.pairedInterval && <div><dt>近似 95% 区间</dt><dd>{money(metric.pairedInterval[0])} 至 {money(metric.pairedInterval[1])}</dd></div>}
           </dl><details className="version-note"><summary>查看策略版本</summary><small>{metric.version}</small></details>
         </article>)}</div> : <div className="hint"><Info size={16} />{result.mixedVersions ? '存在多个策略版本，请按下方逐期查看。' : '暂时没有三个方案的奖额均已公布的期次。'}</div>}
-        <div className="hint"><Info size={16} /><span>{historical ? '每期只使用该期之前的开奖数据生成方案。此处及下方逐期表展示固定一组随机票。' : '这里只统计开奖前实际冻结的票组。'} {form === 'single' ? '每组票采用相同注数。' : '各组按完整展开注数计算成本，同期成本相同。'} {budget?.poolSize != null && '本档号码池共 ' + budget.poolSize + ' 个号码。'} {showCoverage && '每期取命中最多的一注。若整票覆盖的开奖号多于该注命中数，计为命中分散在多注。'} {zeroPrize && '见奖率含零命奖。'}</span></div>
+        <div className="hint"><Info size={16} /><span>{historical ? '每期只使用该期之前的开奖数据生成方案。此处及下方逐期表展示固定一组随机票。' : '这里只统计开奖前实际冻结的票组。'} {form === 'single' ? '每组票采用相同注数。' : '各组按完整展开注数计算成本，同期成本相同。'} {budget?.poolSize != null && '本档号码池共 ' + budget.poolSize + ' 个号码。'} {showCoverage && '每期取命中最多的一注。若整票覆盖的开奖号多于该注命中数，计为命中分散在多注。'} {zeroPrize && '见奖率含零命奖。'} {hasBankers && '胆码命中率按累计命中个数除以累计胆码个数计算。'}{hasBankers && game === 'qlc' && '七乐彩特别号计入命中。'}</span></div>
       </section>
       <section className="panel data-panel">
         <PanelHeading title="逐期对照" meta={'任一策略见奖 ' + winningRows.length + ' / ' + result.rows.length + ' 期'}

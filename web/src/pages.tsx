@@ -5,7 +5,7 @@ import {
 } from 'lucide-react'
 import type { PlanPurchase } from './ledger-entry'
 import { TierPanel } from './tiers'
-import { PlanSizing } from './plan-sizing'
+import { BankerOptions, PlanSizing } from './plan-sizing'
 import { Kl8Coverage } from './kl8-coverage'
 import { SsqCoverage } from './ssq-coverage'
 import { ExpandedSelection, PlanEvidence, TicketCheck } from './plan-evidence'
@@ -147,7 +147,7 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
   const preferredCost = Number(params.get('cost')) || undefined
   function update(changes: Record<string, string | number | undefined>) {
     const resetGoal = 'form' in changes || 'play' in changes || 'cost' in changes || 'custom' in changes || 'sizes' in changes
-    navigate('plan', game, filterSearch(search, { retain: undefined, ...(resetGoal && { hitGoal: undefined, maxYuan: undefined, ssqScope: undefined }), ...changes }))
+    navigate('plan', game, filterSearch(search, { retain: undefined, ...(resetGoal && { hitGoal: undefined, maxYuan: undefined, ssqScope: undefined, bankers: undefined }), ...changes }))
   }
   const forms = formOptions(overview, play)
   const selectedForm = forms.find(item => item.id === preferredForm)
@@ -249,6 +249,9 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
         {bestMean != null && <p className="hint"><Info size={16} /><span>
           每期只看命中最多的一注。均值按 80 个号中随机开出 20 个计算，无法预测本期命中数。
         </span></p>}
+        {preview.bankerChoices && !preview.frozen &&
+          <BankerOptions game={game} choices={preview.bankerChoices} cost={plan.cost} open={params.has('bankers')}
+            apply={sizes => update({ sizes, custom: 1, cost: undefined, bankers: 1 })} />}
         {game === 'kl8' && bestMean != null && plan.structure && !preview.frozen &&
           <Kl8Coverage key={[play, form, plan.cost, selectedSizes].join('/')} plan={plan} zone={plan.structure.zones[0]} params={params} apply={update} />}
         {game === 'ssq' && preview.ssqChoices && !preview.frozen &&

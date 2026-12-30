@@ -3,7 +3,7 @@ use crate::{
     games::{
         self, ARCHIVE_TICKETS, Request,
         forms::sizing::{
-            Selection,
+            Selection, bankers,
             budgets::{self, Budget},
             retention, ssq,
         },
@@ -216,19 +216,25 @@ impl Lab {
         let lab = self.clone();
         let (count, _) =
             tokio::task::spawn_blocking(move || lab.store()?.draw_counts(game)).await??;
-        let regular = if count < 100 { 120 } else { 35 };
-        let backfill = plan_history(game, Form::Multiple) + MAX_REPLAY;
-        let draws = if matches!(game, Game::Kl8 | Game::Ssq) && count < backfill {
-            match self.official.history(game, backfill).await {
-                Ok(draws) => draws,
-                Err(error) => {
-                    eprintln!("{}历史补录失败，继续同步近期数据 {error:#}", game.name());
-                    self.official.history(game, regular).await?
-                }
-            }
-        } else {
-            self.official.history(game, regular).await?
+        let regular = match (game, count < 100) {
+            (Game::Qlc, true) => 100,
+            (Game::Qlc, false) => 50,
+            (_, true) => 120,
+            (_, false) => 35,
         };
+        let backfill = plan_history(game, Form::Multiple) + MAX_REPLAY;
+        let draws =
+            if matches!(game, Game::Kl8 | Game::Ssq | Game::Dlt | Game::Qlc) && count < backfill {
+                match self.official.history(game, backfill).await {
+                    Ok(draws) => draws,
+                    Err(error) => {
+                        eprintln!("{}历史补录失败，继续同步近期数据 {error:#}", game.name());
+                        self.official.history(game, regular).await?
+                    }
+                }
+            } else {
+                self.official.history(game, regular).await?
+            };
         let lab = self.clone();
         tokio::task::spawn_blocking(move || lab.store()?.ingest(&draws, Utc::now())).await?
     }
@@ -330,6 +336,7 @@ impl Lab {
                 return Ok(Some(Preview {
                     tier,
                     ssq_choices: vec![],
+                    banker_choices: vec![],
                     input_issue: capture.input_issue,
                     issue: capture.issue,
                     plan,
@@ -368,6 +375,7 @@ impl Lab {
         };
         Ok(Some(Preview {
             tier,
+            banker_choices: bankers::choices(game, &plan)?,
             ssq_choices: if game == Game::Ssq && form != Form::Single {
                 ssq::choices(&plan)?
             } else {
@@ -711,6 +719,8 @@ struct FormOption {
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub banker_choices: Vec<bankers::Choice>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ssq_choices: Vec<ssq::Choice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tier: Option<retention::Tier>,
@@ -845,6 +855,9 @@ struct ComparisonMetrics {
 #[serde(rename_all = "camelCase")]
 struct BankerMetrics {
     draws: usize,
+    total: usize,
+    hits: usize,
+    all_hit: usize,
     missed: usize,
     positive_wins: usize,
     zero_only_wins: usize,
@@ -857,7 +870,13 @@ fn banker_metrics(values: &[&ComparisonValue]) -> Option<BankerMetrics> {
         let Some(bankers) = value.bankers else {
             continue;
         };
+        if bankers.total == 0 {
+            continue;
+        }
         totals.draws += 1;
+        totals.total += bankers.total;
+        totals.hits += bankers.hits;
+        totals.all_hit += usize::from(bankers.hits == bankers.total);
         if bankers.hits == 0 {
             totals.missed += 1;
             totals.positive_wins += usize::from(value.positive_wins > 0);
@@ -1008,6 +1027,9 @@ mod tests {
         let hit = settle(zone.fixed.clone());
         let metrics = banker_metrics(&[&zero_only, &positive, &no_prize, &hit]).unwrap();
         assert_eq!((metrics.draws, metrics.missed), (4, 3));
+        assert_eq!(metrics.all_hit, 1);
+        assert_eq!(metrics.total, 4 * zone.fixed.len());
+        assert_eq!(metrics.hits, zone.fixed.len());
         assert_eq!(
             (
                 metrics.positive_wins,

@@ -15,6 +15,7 @@ const ROTATION: &str = "compound-rotation-v1-20261012";
 pub(super) struct Selection {
     pub order: Vec<(u8, String)>,
     pub capped: Vec<u8>,
+    pub skipped_banker: Option<u8>,
     pub steps: Vec<String>,
 }
 
@@ -84,7 +85,7 @@ fn rotation(history: &[Draw], stats: &Stats<'_>) -> Selection {
         order.push((n, format!("第 {round} 轮 · {label}第 {} 名", rank + 1)));
     }
     Selection {
-        order, capped: vec![],
+        order, capped: vec![], skipped_banker: None,
         steps: vec![
             "按综合加权、彩种专家、高频热号、遗漏回补、期号分桶和上期转移分别给 80 个号码排序。完整排名相同的只保留第一份。".into(),
             format!("根据上期期号确定起点，本期从{}开始。每轮由 {} 个模型依次取排名最靠前的未选号码，取足本档为止。", models[0].0, models.len()),
@@ -105,13 +106,20 @@ fn repeat_limit(size: usize) -> usize {
     unreachable!()
 }
 
-fn select_bankers(history: &[Draw], count: usize, steps: &mut Vec<String>) -> Vec<(u8, String)> {
+fn select_bankers(
+    history: &[Draw],
+    count: usize,
+    steps: &mut Vec<String>,
+    order: &mut Vec<(u8, String)>,
+) -> Option<u8> {
     if let Some((numbers, window)) = bankers::select(history, count) {
         steps.push(format!("在验证期之前选定 {window} 期窗口，近 120 期的胆码全中表现通过筛选，采用该窗口的频次排序。"));
-        return numbers
-            .into_iter()
-            .map(|n| (n, format!("{window} 期频次筛选")))
-            .collect();
+        order.extend(
+            numbers
+                .into_iter()
+                .map(|n| (n, format!("{window} 期频次筛选"))),
+        );
+        return None;
     }
 
     let label = if history.len() < 2 {
@@ -133,11 +141,13 @@ fn select_bankers(history: &[Draw], count: usize, steps: &mut Vec<String>) -> Ve
     if let Some(n) = ranked.skipped {
         steps.push(format!("本期初选与上期按相同规则重算的初选整组相同。跳过其中排名最低的上期开奖号 {n:02}，按原排名补足胆码。该号仍可入选拖码。"));
     }
-    ranked
-        .picks
-        .into_iter()
-        .map(|(n, rank)| (n, format!("{label}第 {rank} 名")))
-        .collect()
+    order.extend(
+        ranked
+            .picks
+            .into_iter()
+            .map(|(n, rank)| (n, format!("{label}第 {rank} 名"))),
+    );
+    ranked.skipped
 }
 
 pub(super) fn select(history: &[Draw], spec: ZoneSpec) -> Selection {
@@ -148,13 +158,14 @@ pub(super) fn select(history: &[Draw], spec: ZoneSpec) -> Selection {
     }
 
     let mut steps = Vec::new();
+    let mut skipped_banker = None;
     let mut order = Vec::with_capacity(80);
     let large = spec.fixed + spec.take >= 7;
     let (ranking, label) = if spec.fixed == 0 {
         steps.push("历史不足 100 期，暂用 lottery 普通复式的综合加权排名。".into());
         (stats.weighted(None), "综合加权")
     } else {
-        order.extend(select_bankers(history, spec.fixed, &mut steps));
+        skipped_banker = select_bankers(history, spec.fixed, &mut steps, &mut order);
         (stats.weighted(Some(large)), "拖码综合评分")
     };
 
@@ -166,7 +177,7 @@ pub(super) fn select(history: &[Draw], spec: ZoneSpec) -> Selection {
         } else {
             let maximum = bankers::repeat_limit(spec.fixed);
             steps.push(format!(
-                "{} 个胆码中最多 {maximum} 个来自上期开奖，本次有 {repeats} 个。超过上限的号码仍可参与拖码排序。",
+                "{} 个胆码中最多 {maximum} 个来自上期开奖，初选有 {repeats} 个。超过上限的号码仍可参与拖码排序。",
                 spec.fixed
             ));
         }
@@ -200,6 +211,7 @@ pub(super) fn select(history: &[Draw], spec: ZoneSpec) -> Selection {
     Selection {
         order,
         capped,
+        skipped_banker,
         steps,
     }
 }

@@ -5,6 +5,7 @@ use crate::domain::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod banker_rank;
 mod fc3d_pool;
 mod kl8_lottery;
 mod kl8_pool;
@@ -385,6 +386,7 @@ fn generate_structured(
     let mut pool_evidence = Vec::new();
     let mut total_score = None;
     let mut ranking_note = None;
+    let banker_ranking = banker_rank::Rule::for_pool(request, &specs);
     let zones: Vec<_> = if scored {
         let selected = if request.game == Game::Fc3d {
             fc3d_pool::select(request, &plan, kind, &specs)
@@ -411,10 +413,12 @@ fn generate_structured(
                 };
 
                 let mut capped = Vec::new();
+                let mut skipped = None;
                 if paired {
                     let order = if request.role == Role::Primary {
                         let selected = kl8_lottery::select(request.history, spec);
                         capped = selected.capped;
+                        skipped = selected.skipped_banker;
                         lottery_steps = Some(selected.steps);
                         selected.order
                     } else {
@@ -441,7 +445,7 @@ fn generate_structured(
                         }
                     }
                 }
-                let reference = values.clone();
+                let mut reference = values.clone();
                 if !paired {
                     let mut rest: Vec<_> = (spec.min..=spec.max).map(|n| (rng.next(), n)).collect();
                     rest.sort_unstable();
@@ -460,6 +464,12 @@ fn generate_structured(
                     }
                 }
                 values.truncate(spec.total);
+                if let Some(rule) = banker_ranking
+                    && spec.fixed > 0
+                {
+                    rule.assign(request.history, spec, &mut values, &mut sources, skipped);
+                    reference.splice(..spec.total.min(reference.len()), values.iter().copied());
+                }
                 let mut pool = values.split_off(spec.fixed);
                 let picks = values
                     .iter()
@@ -545,7 +555,7 @@ fn generate_structured(
         if sizing.is_some() {
             reasons.push("策略候选数量不足时，按期次固定的顺序补足号码。".into());
         }
-        if structure.zones.iter().any(|zone| !zone.fixed.is_empty()) {
+        if banker_ranking.is_none() && structure.zones.iter().any(|zone| !zone.fixed.is_empty()) {
             reasons.push(if automatic {
                 "优先用本策略排名靠前的号码做胆码，拖码按原策略组票顺序补足。".into()
             } else {
@@ -577,6 +587,13 @@ fn generate_structured(
                 }
         ))
     );
+    if let Some(rule) = banker_ranking {
+        plan.version.push_str(rule.version());
+        if !kl8 {
+            plan.trace.sample_size = Some(banker_rank::Rule::sample(request.history.len()));
+        }
+        reasons.push(rule.explanation(request.history.len()));
+    }
     if automatic && request.game == Game::Ssq {
         plan.version.push_str("-four-red-v1");
     }
@@ -611,6 +628,18 @@ fn generate_structured(
         }
         Game::Fc3d if scored => fc3d_pool::selection_order(request, automatic, ticket_reason),
         Game::Ssq if scored => ssq_pool::selection_order(request, automatic, ticket_reason),
+        Game::Dlt | Game::Qlc if banker_ranking.is_some() => {
+            let reference = if automatic {
+                "用 12 注策略参考票圈定号码池。先按参考票频次选初始胆码，同频按首次出现次序排列，再补足拖码。"
+            } else {
+                "用 12 注策略参考票圈定号码池，按号码首次出现次序入池。"
+            };
+            vec![
+                reference.into(),
+                "同区去重，参考号码不足时按期次种子补位。".into(),
+                ticket_reason.into(),
+            ]
+        }
         _ => selection_order(request.game, request.role, Some(ticket_reason)),
     };
     if matches!(request.game, Game::Dlt | Game::Qxc) && request.role != Role::Baseline {
@@ -628,13 +657,16 @@ fn generate_structured(
             order.insert(0, rule.into());
         }
     } else if automatic {
-        if request.role != Role::Baseline {
+        if request.role != Role::Baseline && banker_ranking.is_none() {
             order[0] = "取本策略参考票中频次靠前的号码做胆码。同频按首次出现次序排列。拖码沿用参考票入选次序。".into();
         }
         order.insert(
             0,
             "在相同注数下，比较主策略的胆码分界，定下各区的胆码和拖码个数。".into(),
         );
+    }
+    if banker_ranking.is_some() {
+        order.insert(order.len()-1, "保持号码池和胆码数不变，按上述取胆规则确定最终胆码。同分沿用初选顺序，其余号码作拖码。".into());
     }
     if seeded_pool {
         order.insert(

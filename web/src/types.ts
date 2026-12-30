@@ -87,7 +87,8 @@ export type SsqChoice = {
   form: Form; fixed: number; pool: number; blues: number; preset: boolean
   fourRed: number; allBankers: number | null; regularWin: number
 }
-export type Preview = { tier?: Tier; ssqChoices?: SsqChoice[]; issue: Issue; inputIssue: string; plan: Plan; frozen: boolean }
+export type BankerChoice = { sizes: string; label: string; count: number; allHit: number; anyHit: number }
+export type Preview = { tier?: Tier; ssqChoices?: SsqChoice[]; bankerChoices?: BankerChoice[]; issue: Issue; inputIssue: string; plan: Plan; frozen: boolean }
 export type ArchiveRow = {
   issue: string
   date: string
@@ -190,7 +191,7 @@ export type Comparison = {
     draws: number
     winIssues: number
     positiveWinIssues: number
-    bankers?: { draws: number; missed: number; positiveWins: number; zeroOnlyWins: number; breakEven: number }
+    bankers?: { draws: number; total: number; hits: number; allHit: number; missed: number; positiveWins: number; zeroOnlyWins: number; breakEven: number }
     breakEvenIssues: number
     largestPeriodPrize: { issue: string; prize: number } | null
     largestTicketPrize: { issue: string; prize: number } | null
