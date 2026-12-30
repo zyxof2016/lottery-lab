@@ -65,7 +65,7 @@ export function Kl8Coverage({ plan, zone, params, apply }: {
     })
   }
 
-  return <details className="kl8-coverage" open={params.has('hitGoal')}>
+  return <details className="ticket-coverage kl8-coverage" open={params.has('hitGoal')}>
     <summary><strong>单注命中优化</strong><span>{status}</span><ChevronDown size={16} /></summary>
     <div className="coverage-controls">
       <label>优化目标<select aria-label="优化目标" value={target} onChange={event => setTarget(Number(event.target.value))}>

@@ -73,7 +73,7 @@ pub(super) fn select(request: &Request<'_>, specs: &[ZoneSpec], scores: &ssq::Sc
     }
 }
 
-pub(super) const SHAPE_RULE: &str = "展开注数相同且有多种红球胆拖规格时，比较主策略在各规格下能达到的最高总分，取最高的规格。同分优先少胆。";
+pub(super) const SHAPE_RULE: &str = "固定注数和蓝球个数，按均匀开奖计算，优先选择至少一注中 4 红或更多的概率最高的规格。相同时优先少胆。";
 
 pub(super) fn selection_order(
     request: &Request<'_>,

@@ -5,7 +5,7 @@ use crate::{
         forms::sizing::{
             Selection,
             budgets::{self, Budget},
-            retention,
+            retention, ssq,
         },
     },
     official::Official,
@@ -329,6 +329,7 @@ impl Lab {
                     .and_then(|low| retention::compare(low, &plan, None));
                 return Ok(Some(Preview {
                     tier,
+                    ssq_choices: vec![],
                     input_issue: capture.input_issue,
                     issue: capture.issue,
                     plan,
@@ -367,6 +368,11 @@ impl Lab {
         };
         Ok(Some(Preview {
             tier,
+            ssq_choices: if game == Game::Ssq && form != Form::Single {
+                ssq::choices(&plan)?
+            } else {
+                vec![]
+            },
             input_issue: latest.issue.clone(),
             issue,
             plan,
@@ -704,6 +710,8 @@ struct FormOption {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ssq_choices: Vec<ssq::Choice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tier: Option<retention::Tier>,
     pub issue: Issue,
@@ -1085,6 +1093,19 @@ mod tests {
         };
         let single = preview(Form::Single)?;
         let banker = preview(Form::DantuoBoth)?;
+        assert!(single.ssq_choices.is_empty());
+        assert!(
+            banker
+                .ssq_choices
+                .iter()
+                .any(|c| c.form == Form::DantuoBoth && c.fixed == 3 && c.blues == 2 && !c.preset)
+        );
+        assert!(
+            banker
+                .ssq_choices
+                .iter()
+                .any(|c| c.form == Form::DantuoBoth && c.fixed == 5 && c.blues == 2 && c.preset)
+        );
         assert_eq!(single.plan.trace.sample_size, Some(games::SSQ_HISTORY));
         assert_eq!(banker.plan.trace.sample_size, single.plan.trace.sample_size);
         assert!(
@@ -1106,6 +1127,7 @@ mod tests {
         for plan in &plans {
             let frozen = preview(plan.form)?;
             assert!(frozen.frozen);
+            assert!(frozen.ssq_choices.is_empty());
             assert_eq!(
                 serde_json::to_value(plan)?,
                 serde_json::to_value(frozen.plan)?

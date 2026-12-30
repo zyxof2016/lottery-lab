@@ -7,6 +7,7 @@ pub(super) mod adaptive;
 pub mod budgets;
 pub mod coverage;
 pub mod retention;
+pub mod ssq;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

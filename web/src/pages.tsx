@@ -7,6 +7,7 @@ import type { PlanPurchase } from './ledger-entry'
 import { TierPanel } from './tiers'
 import { PlanSizing } from './plan-sizing'
 import { Kl8Coverage } from './kl8-coverage'
+import { SsqCoverage } from './ssq-coverage'
 import { ExpandedSelection, PlanEvidence, TicketCheck } from './plan-evidence'
 import {
   Balls, BudgetSelect, dateLabel, Empty, filterSearch, formatDate, frequencies, fullTime, formOptions, FormSelect, GameMark, games, GameTabs,
@@ -146,7 +147,7 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
   const preferredCost = Number(params.get('cost')) || undefined
   function update(changes: Record<string, string | number | undefined>) {
     const resetGoal = 'form' in changes || 'play' in changes || 'cost' in changes || 'custom' in changes || 'sizes' in changes
-    navigate('plan', game, filterSearch(search, { retain: undefined, ...(resetGoal && { hitGoal: undefined, maxYuan: undefined }), ...changes }))
+    navigate('plan', game, filterSearch(search, { retain: undefined, ...(resetGoal && { hitGoal: undefined, maxYuan: undefined, ssqScope: undefined }), ...changes }))
   }
   const forms = formOptions(overview, play)
   const selectedForm = forms.find(item => item.id === preferredForm)
@@ -250,6 +251,9 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
         </span></p>}
         {game === 'kl8' && bestMean != null && plan.structure && !preview.frozen &&
           <Kl8Coverage key={[play, form, plan.cost, selectedSizes].join('/')} plan={plan} zone={plan.structure.zones[0]} params={params} apply={update} />}
+        {game === 'ssq' && preview.ssqChoices && !preview.frozen &&
+          <SsqCoverage key={[form, plan.cost, selectedSizes, params.get('ssqScope')].join('/')} plan={plan}
+            choices={preview.ssqChoices} scope={params.get('ssqScope')} apply={update} />}
         {kl8Pool && role !== 'baseline' && <div className="strategy-choice">
           <span>{fullPool ? '本档已选满 80 个号码，主策略和实验策略覆盖相同。'
             : plan.version.startsWith('kl8-transition-bankers-v2-') ? '单胆允许重号，多胆最多一半来自上期开奖。具体排序见下方推荐理由。'

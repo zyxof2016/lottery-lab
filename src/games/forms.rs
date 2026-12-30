@@ -577,6 +577,9 @@ fn generate_structured(
                 }
         ))
     );
+    if automatic && request.game == Game::Ssq {
+        plan.version.push_str("-four-red-v1");
+    }
     plan.version = match sizing {
         Some((key, SizingMode::Custom)) => {
             format!("{}-{}-custom-{key}", plan.version, form.code())

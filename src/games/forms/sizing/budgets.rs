@@ -1,6 +1,6 @@
 use super::{
     Selection, SizingOptions, ZoneSpec, adaptive, coverage, exact_shapes, has_multiple_position,
-    layout, selection, sized_specs, zone_choices,
+    layout, selection, sized_specs, ssq, zone_choices,
 };
 use crate::{
     domain::{Form, Game, Money, Plan, Role, StructureKind},
@@ -39,11 +39,19 @@ impl Budget {
             .map_or(default, |shape| shape.specs[0])
     }
 
+    pub(super) fn ssq_specs<'a>(&'a self, default: &'a [ZoneSpec]) -> &'a [ZoneSpec] {
+        ssq::best_four(&self.adaptive)
+            .or(self.selection.as_ref())
+            .map_or(default, |shape| &shape.specs)
+    }
+
     pub fn resolve(&self, request: &Request<'_>) -> anyhow::Result<ResolvedBudget<'_>> {
         let decision = if self.adaptive.is_empty() {
             None
         } else if request.game == Game::Kl8 {
             adaptive::choose_best_line(&self.adaptive)
+        } else if request.game == Game::Ssq {
+            ssq::choose(&self.adaptive)
         } else {
             let request = Request {
                 role: Role::Primary,
@@ -51,7 +59,7 @@ impl Budget {
                 ..*request
             };
             let primary = forms::reference_plan(&request)?;
-            if matches!(request.game, Game::Fc3d | Game::Ssq) {
+            if request.game == Game::Fc3d {
                 adaptive::choose_scored(&self.adaptive, &request, &primary)
             } else {
                 adaptive::choose(&self.adaptive, &primary, request.history.len())
@@ -247,8 +255,7 @@ pub fn list(game: Game, play: &str, form: Form) -> anyhow::Result<Vec<Budget>> {
             budget.adaptive =
                 exact_shapes(game, form, &options, &template, budget.option.ticket_count);
             if game == Game::Ssq {
-                // The blue count sets how often a tier wins, so each tier keeps its own. The draw
-                // history only decides the red banker count.
+                // Keep blue coverage unchanged when comparing automatic red shapes.
                 let blues = budget
                     .selection
                     .as_ref()
@@ -670,7 +677,8 @@ mod tests {
     }
 
     #[test]
-    fn draw_history_changes_bankers_at_the_same_cost_for_all_strategies() -> anyhow::Result<()> {
+    fn ssq_four_red_coverage_sets_the_same_shape_for_all_histories_and_roles() -> anyhow::Result<()>
+    {
         let game = Game::Ssq;
         let play = game.default_play();
         let budget = list(game, play, Form::DantuoBoth)?
@@ -700,7 +708,7 @@ mod tests {
                 .collect()
         };
         let mut previous_version = None;
-        for (concentrated, fixed_count) in [(false, 3), (true, 5)] {
+        for concentrated in [false, true] {
             let history = history(concentrated);
             let request = Request {
                 game,
@@ -728,7 +736,9 @@ mod tests {
                 assert_eq!(plan.tickets.len(), 8);
                 assert!(!plan.extra_budget);
                 let zones = plan.structure.unwrap().zones;
-                assert_eq!(zones[0].fixed.len(), fixed_count);
+                assert!(plan.version.contains("four-red-v1"));
+                assert_eq!(zones[0].fixed.len(), 5);
+                assert_eq!(zones[0].pool.len(), 4);
                 assert_eq!(zones[1].pool.len(), 2);
                 let shape = zones
                     .iter()

@@ -1,9 +1,9 @@
 use super::Selection;
 use crate::{
-    domain::{Game, Plan},
+    domain::Plan,
     games::{
         Request,
-        forms::{Field, ZoneSpec, fc3d_pool, kl8_pool, ssq_pool},
+        forms::{Field, ZoneSpec, fc3d_pool, kl8_pool},
     },
 };
 use std::cmp::Reverse;
@@ -109,8 +109,7 @@ pub(super) fn choose<'a>(
     Some(Decision { selection, reasons })
 }
 
-/// FC3D and SSQ compare same-cost shapes by the best summed ticket score the primary strategy
-/// can reach.
+/// FC3D compares same-cost shapes by the best summed ticket score.
 pub(super) fn choose_scored<'a>(
     shapes: &'a [Selection],
     request: &Request<'_>,
@@ -139,15 +138,11 @@ pub(super) fn choose_scored<'a>(
     };
     let bankers = |shape: &Selection| shape.specs.iter().map(|spec| spec.fixed).sum::<usize>();
     let compared = request.history.len() >= MIN_HISTORY && shapes.len() > 1;
-    let ssq_scores =
-        (compared && request.game == Game::Ssq).then(|| crate::games::ssq::scores(request));
     let totals: Vec<_> = shapes
         .iter()
         .map(|shape| {
             if !compared {
                 0
-            } else if let Some(scores) = &ssq_scores {
-                ssq_pool::select(request, &shape.specs, scores).total
             } else {
                 fc3d_pool::best_total(request, plan, shape.kind, &shape.specs)
             }

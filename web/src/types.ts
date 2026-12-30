@@ -83,7 +83,11 @@ export type Plan = {
     poolEvidence?: { label: string; picks: { number: number; banker: boolean; source: string }[] }[]
   }
 }
-export type Preview = { tier?: Tier; issue: Issue; inputIssue: string; plan: Plan; frozen: boolean }
+export type SsqChoice = {
+  form: Form; fixed: number; pool: number; blues: number; preset: boolean
+  fourRed: number; allBankers: number | null; regularWin: number
+}
+export type Preview = { tier?: Tier; ssqChoices?: SsqChoice[]; issue: Issue; inputIssue: string; plan: Plan; frozen: boolean }
 export type ArchiveRow = {
   issue: string
   date: string
