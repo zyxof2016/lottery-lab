@@ -26,6 +26,9 @@ pub const MAX_REPLAY: usize = 50;
 
 fn plan_history(game: Game, form: Form) -> usize {
     match game {
+        Game::Ssq | Game::Dlt | Game::Qlc if form.is_dantuo() => {
+            games::forms::banker_trial::HISTORY
+        }
         Game::Ssq => games::SSQ_HISTORY,
         Game::Kl8 if form != Form::Single => games::forms::KL8_HISTORY,
         _ => 90,
@@ -222,7 +225,7 @@ impl Lab {
             (_, true) => 120,
             (_, false) => 35,
         };
-        let backfill = plan_history(game, Form::Multiple) + MAX_REPLAY;
+        let backfill = plan_history(game, Form::Dantuo) + MAX_REPLAY;
         let draws =
             if matches!(game, Game::Kl8 | Game::Ssq | Game::Dlt | Game::Qlc) && count < backfill {
                 match self.official.history(game, backfill).await {
@@ -417,7 +420,7 @@ impl Lab {
 
         let records = self
             .store()?
-            .history(game, plan_history(game, Form::Multiple))?;
+            .history(game, plan_history(game, Form::Dantuo))?;
         if records
             .first()
             .is_none_or(|r| r.draw.issue != latest.draw.issue)
@@ -778,6 +781,8 @@ struct ComparisonValue {
     #[serde(skip_serializing_if = "Option::is_none")]
     bankers: Option<BankerHits>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    banker_trial: Option<crate::domain::TrialResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     lower_wins: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     lower_prize: Option<Money>,
@@ -800,6 +805,7 @@ impl From<PlanResult> for ComparisonValue {
     fn from(result: PlanResult) -> Self {
         Self {
             bankers: result.bankers,
+            banker_trial: result.banker_trial,
             lower_wins: result.lower_wins,
             lower_prize: result.lower_prize,
             retention: result.retention.map(|pair| crate::domain::Retention {
@@ -1078,7 +1084,7 @@ mod tests {
         let lab = lab_fixture()?;
         let game = Game::Ssq;
         let end = NaiveDate::from_ymd_opt(2026, 12, 13).unwrap();
-        let history: Vec<_> = (0..=games::SSQ_HISTORY as u64)
+        let history: Vec<_> = (0..=games::forms::banker_trial::HISTORY as u64)
             .rev()
             .map(|offset| end - chrono::Days::new(offset))
             .map(|date| {
@@ -1115,6 +1121,8 @@ mod tests {
         };
         let single = preview(Form::Single)?;
         let banker = preview(Form::DantuoBoth)?;
+        assert!(single.plan.trace.banker_trial.is_none());
+        assert!(banker.plan.trace.banker_trial.is_some());
         assert!(single.ssq_choices.is_empty());
         assert!(
             banker
@@ -1353,6 +1361,16 @@ mod tests {
         lab.store()?.ingest(&[draw], next.draw_at)?;
         let updated = lab.compare(game, "pick10", scope(), 10)?;
         let original = &updated.rows[0].results[0];
+        assert!(original.banker_trial.is_some());
+        assert_eq!(
+            pending.rows[0].results[0].banker_trial,
+            original.banker_trial
+        );
+        assert!(
+            updated.rows[0].results[1..]
+                .iter()
+                .all(|r| r.banker_trial.is_none())
+        );
         assert!(original.wins > 0);
         assert_eq!(original.prize, Some(original.wins as u64 * 300));
         assert!(original.retention.is_none());
@@ -1360,8 +1378,13 @@ mod tests {
             .replay(game, &next.issue, "pick10", &budget, Role::Primary, 10)?
             .unwrap();
         assert_eq!(serde_json::to_value(replay.plan)?, expected);
+        assert_eq!(replay.result.banker_trial, original.banker_trial);
         assert_eq!(replay.result.prize, original.prize);
         let historical = lab.compare(game, "pick10", ReviewScope::Historical(budget), 10)?;
+        assert_eq!(
+            historical.rows.last().unwrap().results[0].banker_trial,
+            original.banker_trial
+        );
         assert_eq!(
             historical.rows.last().unwrap().results[0].prize,
             original.prize

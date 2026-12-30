@@ -2,6 +2,7 @@
 // separate banker selection for the lab. This path only chooses
 // numbers. The lab still resolves the ticket shape before comparing roles.
 mod bankers;
+pub(super) use bankers::take_ranked;
 mod scores;
 
 use super::{Draw, ZoneSpec, manual};

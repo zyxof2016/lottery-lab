@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { TrialEvidence } from './banker-trial'
 import { ChevronDown, ExternalLink, FileText, ScanSearch } from 'lucide-react'
 import { games, money, pad, PanelHeading } from './shared'
 import type { Diagnosis, Draw, Game, Outcome, Plan, PlanResult, PrizeGuide, Ticket, TicketStructure } from './types'
@@ -10,6 +11,7 @@ export function PlanEvidence({ game, plan, inputIssue, fallbackOrder }: {
   const order = trace.selectionOrder?.length ? trace.selectionOrder : fallbackOrder
   return <section className="panel info-panel plan-evidence">
     <PanelHeading title="推荐理由与排序" action={<span className="feature-icon"><FileText size={18} /></span>} />
+    <TrialEvidence game={game} plan={plan} />
     <ul className="explanation-list">{plan.reasons.map((line, index) => <li key={index}>{line}</li>)}</ul>
     {!!order?.length && <div className="strategy-order">
       <h3>从候选到入选</h3>
@@ -111,6 +113,7 @@ export function DiagnosisPanel({ game, plan, result, diagnoses, guide }: { game:
       <div><span>{separateExtra ? '单注命中（主区优先）' : '单注最多命中'}</span><strong>{result.bestMain}{separateExtra ? '＋' + result.bestExtra : ' 个'}</strong>{kl8Zone && <small>号码池命中 {result.coveredMain}/{kl8Zone.fixed.length + kl8Zone.pool.length}</small>}</div>
       <div><span>模拟净额</span><strong>{result.prize == null ? '待公布' : money(result.prize - result.cost)}</strong></div>
     </div>
+    {result.bankerTrial && <p className="hint">多轮对照{result.bankerTrial.changed ? '换胆后' : '保留原胆，'}命中 {result.bankerTrial.bankers.hits}/{result.bankerTrial.bankers.total} 胆，{result.bankerTrial.wins} 注见奖。仅作对照，未计入主策略结算。</p>}
     {kl8Zone && result.coveredMain > result.bestMain && <p className="hint">
       整票覆盖 {result.coveredMain} 个开奖号，单注最多命中 {result.bestMain} 个。
       {kl8Zone.fixed.length ? '每注须保留 ' + kl8Zone.fixed.length + ' 个胆码，最多容纳 ' + kl8Zone.take + ' 个拖码。'

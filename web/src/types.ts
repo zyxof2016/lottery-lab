@@ -59,6 +59,19 @@ export type Tier = {
   independent?: Tier
   settlement: { wins: number; prize: number | null; lost: { ticket: Ticket; outcome: Outcome }[] } | null
 }
+export type TrialZone = {
+  index: number
+  fixed: number[]
+  models: { name: string; counted: boolean; rounds: { window: number; weight: number; fixed: number[] }[] }[]
+  ranking: { number: number; support: number; points: number }[]
+}
+type TrialResult = {
+  version: string
+  changed: boolean
+  bankers: { hits: number; total: number }
+  wins: number
+  positiveWins: number
+}
 export type Plan = {
   retention?: Retention<Plan>
   baseCount?: number
@@ -80,6 +93,7 @@ export type Plan = {
     reverseOverlap?: number; expectedBestMain?: number; selectionOrder?: string[]; sampleSize?: number; referenceSum?: number
     digitScores?: { digitFrequency: number; sumBonus: number }[]
     positionScores?: { digit: number; score: number }[][]
+    bankerTrial?: { version: string; zones: TrialZone[] }
     poolEvidence?: { label: string; picks: { number: number; banker: boolean; source: string }[] }[]
   }
 }
@@ -102,6 +116,7 @@ export type Outcome = { main: number; extra: number; grade: string | null; prize
 export type Diagnosis = { number: number | null; stage: string; detail: string }
 export type PrizeGuide = { summary: string; note: string | null; source: string; tiers: { label: string; condition: string }[] }
 export type PlanResult = {
+  bankerTrial?: TrialResult
   retention?: Retention<PlanResult>
   play: string
   form: Form
@@ -139,6 +154,7 @@ export type ArchiveDetail = {
 }
 export type ReplayDetail = { tier?: Tier; inputIssue: string; draw: Draw; plan: Plan; result: PlanResult; guide: PrizeGuide }
 export type ComparisonValue = {
+  bankerTrial?: TrialResult
   bankers?: { total: number; hits: number }
   retention?: Retention<ComparisonValue>
   lowerWins?: number

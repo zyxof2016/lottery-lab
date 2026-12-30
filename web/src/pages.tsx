@@ -297,6 +297,8 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
         {plan.structure && ticketList}
       </section>
       <div className="detail-aside">
+        {!preview.frozen && plan.role === 'primary' && plan.form.startsWith('dantuo') && !plan.trace.bankerTrial &&
+          overview && overview.drawCount < 480 && <p className="hint">多轮选胆对照需要 480 期历史，当前已同步 {overview.drawCount} 期。主策略可照常使用。</p>}
         <PlanEvidence game={game} plan={plan} inputIssue={preview.inputIssue} />
         <section className="panel info-panel archive-help">
           <PanelHeading title="自动留档" action={<span className="feature-icon neutral"><LockKeyhole size={18} /></span>} />

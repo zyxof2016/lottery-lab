@@ -6,6 +6,7 @@ use crate::domain::{
 use std::collections::{BTreeMap, BTreeSet};
 
 mod banker_rank;
+pub(crate) mod banker_trial;
 mod fc3d_pool;
 mod kl8_lottery;
 mod kl8_pool;
@@ -374,6 +375,7 @@ fn generate_structured(
     let kl8 = request.game == Game::Kl8;
     let paired = kl8 && request.role != Role::Baseline;
     let mut lottery_steps = None;
+    let mut kl8_exclusion = None;
     let best_mean = kl8.then(|| kl8_pool::mean_best(specs[0]));
     let seeded_pool =
         kind == StructureKind::Sets && !scored && !kl8 && request.role != Role::Baseline;
@@ -401,7 +403,8 @@ fn generate_structured(
         selected.zones
     } else {
         specs
-            .into_iter()
+            .iter()
+            .copied()
             .map(|spec| {
                 let mut values = Vec::new();
                 let mut sources = BTreeMap::new();
@@ -419,6 +422,7 @@ fn generate_structured(
                         let selected = kl8_lottery::select(request.history, spec);
                         capped = selected.capped;
                         skipped = selected.skipped_banker;
+                        kl8_exclusion = skipped;
                         lottery_steps = Some(selected.steps);
                         selected.order
                     } else {
@@ -675,6 +679,7 @@ fn generate_structured(
         );
     }
     plan.trace = Trace {
+        banker_trial: banker_trial::measure(request, &specs, &pool_evidence, kl8_exclusion),
         expected_best_main: best_mean,
         selection_order: order,
         sample_size: plan.trace.sample_size,

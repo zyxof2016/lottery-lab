@@ -183,6 +183,7 @@ pub fn settle_with_lower(game: Game, plan: &Plan, draw: &Draw, lower: Option<&Pl
         cost: plan.cost,
         extra_budget: plan.extra_budget,
         prize: outcomes.iter().map(|outcome| outcome.prize).sum(),
+        banker_trial: forms::banker_trial::settle(plan, draw),
         bankers: plan
             .structure
             .as_ref()

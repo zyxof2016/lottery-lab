@@ -13,7 +13,12 @@ pub(super) struct RankedBankers {
     pub skipped: Option<u8>,
 }
 
-fn take_ranked(ranking: &[u8], latest: &[u8], count: usize, skip: Option<u8>) -> Vec<(u8, usize)> {
+pub(in crate::games::forms) fn take_ranked(
+    ranking: &[u8],
+    latest: &[u8],
+    count: usize,
+    skip: Option<u8>,
+) -> Vec<(u8, usize)> {
     let mut repeats = 0;
     ranking
         .iter()

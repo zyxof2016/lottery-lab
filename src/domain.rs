@@ -315,9 +315,46 @@ pub struct PoolEvidence {
     pub capped: Vec<u8>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct BankerTrial {
+    pub version: String,
+    pub zones: Vec<TrialZone>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct TrialZone {
+    pub index: usize,
+    pub fixed: Vec<u8>,
+    pub models: Vec<TrialModel>,
+    pub ranking: Vec<TrialPick>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct TrialModel {
+    pub name: String,
+    pub counted: bool,
+    pub rounds: Vec<TrialRound>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct TrialRound {
+    pub window: usize,
+    pub weight: u8,
+    pub fixed: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct TrialPick {
+    pub number: u8,
+    pub support: usize,
+    pub points: usize,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Trace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banker_trial: Option<BankerTrial>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reverse_overlap: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -570,6 +607,16 @@ pub struct BankerHits {
     pub hits: usize,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrialResult {
+    pub version: String,
+    pub changed: bool,
+    pub bankers: BankerHits,
+    pub wins: usize,
+    pub positive_wins: usize,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanResult {
@@ -585,6 +632,8 @@ pub struct PlanResult {
     pub wins: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bankers: Option<BankerHits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banker_trial: Option<TrialResult>,
     pub best_main: usize,
     pub best_extra: usize,
     pub covered_main: usize,

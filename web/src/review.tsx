@@ -4,6 +4,7 @@ import { PageIntro, TicketRows, type Navigate } from './pages'
 import type { PlanPurchase } from './ledger-entry'
 import { DiagnosisPanel, PlanEvidence } from './plan-evidence'
 import { selectAlternative, TierPanel, TierReview } from './tiers'
+import { TrialComparison } from './banker-trial'
 import { ReplayValidationPanel } from './replay-validation'
 import { api, Balls, BudgetSelect, dateLabel, Empty, filterSearch, formOptions, FormSelect, fullTime, games, kl8PoolName, money, PanelHeading, PlaySelect, roleLabels, roles, singleForm, Status, StructureSummary, useRemote } from './shared'
 import type { ArchiveDetail, ArchiveOption, ArchiveRow, BudgetOption, Comparison, ComparisonValue, Draw, Form, Game, GameOverview, Plan, PlanResult, ReplayDetail, Role } from './types'
@@ -274,6 +275,7 @@ export function ReviewPage({ game, overview, version, navigate, search }: Props 
     result && result.rows.length > 0 ? <>
       {historical && replayIssue && !result.rows.some(row => row.issue === replayIssue) &&
         <p className="hint">第 {replayIssue} 期不在可回放范围内，请查看冻结档案。</p>}
+      {hasBankers && <TrialComparison rows={rows} zeroPrize={zeroPrize} />}
       {showCoverage && <Kl8StrategyReview rows={rows} />}
       <TierReview comparison={result} showPositive={zeroPrize} />
       {historical && result.validation && <ReplayValidationPanel validation={result.validation} />}
@@ -409,6 +411,7 @@ function OutcomeCell({ game, value, showCoverage }: { game: Game; value?: Compar
     {showCoverage && <small>单注最高 {value.bestMain} · 整票 {value.coveredMain}/20</small>}
     {value.wins > 0 ? <small>{value.wins} 注见奖</small> : !showCoverage && <small>单注最高 {hits}</small>}
     {value.bankers && <small>胆码 {value.bankers.hits}/{value.bankers.total}{value.wins > 0 && !value.positiveWins && ' · 仅零命奖'}</small>}
+    {value.bankerTrial && <small>多轮 {value.bankerTrial.bankers.hits}/{value.bankerTrial.bankers.total} · {value.bankerTrial.changed ? '换胆' : '同胆'} · {value.bankerTrial.wins} 注见奖</small>}
     {value.retention?.alternative && <small className="retained-net">{value.retention.independentKept != null ? '独立对照' : '保留组合'} {value.retention.alternative.prize == null
       ? '待公布' : money(value.retention.alternative.prize - value.cost)}</small>}
   </td>
