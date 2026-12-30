@@ -280,6 +280,10 @@ pub struct Candidate {
     pub number: u8,
     pub rank: usize,
     pub occurrences: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub votes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<usize>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

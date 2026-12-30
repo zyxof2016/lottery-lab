@@ -41,11 +41,15 @@ function RankedCandidates({ plan }: { plan: Plan }) {
   const trace = plan.trace
   if (trace.mainRanks?.length) {
     const selected = new Set(plan.tickets.flatMap(ticket => ticket.main))
+    const scored = trace.mainRanks[0].score != null
+    const voting = trace.mainRanks[0].votes != null
     return <details className="ranking">
-      <summary>查看红球频次排名 <ChevronDown size={15} /></summary>
-      <div className="table-wrap"><table><thead><tr><th>排名</th><th>红球</th><th>出现次数</th><th>入池</th><th>票组覆盖</th></tr></thead>
+      <summary>{voting ? '查看红球投票与排名' : scored ? '查看红球加权排名' : '查看红球频次排名'} <ChevronDown size={15} /></summary>
+      <div className="table-wrap"><table><thead><tr><th>排名</th><th>红球</th><th>{scored ? '近30期次数' : '出现次数'}</th>
+        {voting && <th>得票</th>}{scored && <th>得分</th>}<th>入池</th><th>票组覆盖</th></tr></thead>
         <tbody>{trace.mainRanks.map(row => <tr key={row.number}>
           <td>{row.rank}</td><td>{pad(row.number, 'ssq')}</td><td>{row.occurrences}</td>
+          {voting && <td>{row.votes}</td>}{scored && <td>{row.score}</td>}
           <td>{row.rank <= (trace.mainCutoff ?? 0) ? '是' : '—'}</td><td>{selected.has(row.number) ? '是' : '—'}</td>
         </tr>)}</tbody>
       </table></div>

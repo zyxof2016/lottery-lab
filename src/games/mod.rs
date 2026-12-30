@@ -12,6 +12,7 @@ mod ssq;
 use crate::domain::{Diagnosis, Draw, Form, Game, Outcome, Plan, PlanResult, Role, Ticket, Trace};
 pub use evidence::legacy_order;
 use sha2::{Digest, Sha256};
+pub use ssq::HISTORY as SSQ_HISTORY;
 use std::collections::{BTreeSet, HashSet};
 
 pub const ARCHIVE_TICKETS: usize = 8;

@@ -384,11 +384,15 @@ fn generate_structured(
     let mut rng = request.rng(form.code());
     let mut pool_evidence = Vec::new();
     let mut total_score = None;
+    let mut ranking_note = None;
     let zones: Vec<_> = if scored {
         let selected = if request.game == Game::Fc3d {
             fc3d_pool::select(request, &plan, kind, &specs)
         } else {
-            ssq_pool::select(request, &specs)
+            let scores = super::ssq::scores(request);
+            let selected = ssq_pool::select(request, &specs, &scores);
+            ranking_note = scores.note;
+            selected
         };
         pool_evidence = selected.evidence;
         total_score = Some(selected.total);
@@ -502,6 +506,7 @@ fn generate_structured(
         each / 100
     )];
     reasons.extend(banker_note);
+    reasons.extend(ranking_note);
     if let Some((_, mode)) = sizing {
         match mode {
             SizingMode::Custom => {
@@ -602,7 +607,7 @@ fn generate_structured(
             }
         }
         Game::Fc3d if scored => fc3d_pool::selection_order(request, automatic, ticket_reason),
-        Game::Ssq if scored => ssq_pool::selection_order(request.role, automatic, ticket_reason),
+        Game::Ssq if scored => ssq_pool::selection_order(request, automatic, ticket_reason),
         _ => selection_order(request.game, request.role, Some(ticket_reason)),
     };
     if matches!(request.game, Game::Dlt | Game::Qxc) && request.role != Role::Baseline {

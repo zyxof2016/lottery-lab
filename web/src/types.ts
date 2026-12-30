@@ -48,7 +48,7 @@ export type GameOverview = {
 }
 export type Overview = { now: string; games: GameOverview[] }
 
-export type Candidate = { number: number; rank: number; occurrences: number }
+export type Candidate = { number: number; rank: number; occurrences: number; votes?: number; score?: number }
 type Retention<T> = { lowerCount: number; kept: number; independentKept?: number; alternative?: T }
 export type Tier = {
   cost: number

@@ -25,10 +25,10 @@ use std::{
 pub const MAX_REPLAY: usize = 50;
 
 fn plan_history(game: Game, form: Form) -> usize {
-    if game == Game::Kl8 && form != Form::Single {
-        games::forms::KL8_HISTORY
-    } else {
-        90
+    match game {
+        Game::Ssq => games::SSQ_HISTORY,
+        Game::Kl8 if form != Form::Single => games::forms::KL8_HISTORY,
+        _ => 90,
     }
 }
 
@@ -217,12 +217,12 @@ impl Lab {
         let (count, _) =
             tokio::task::spawn_blocking(move || lab.store()?.draw_counts(game)).await??;
         let regular = if count < 100 { 120 } else { 35 };
-        let backfill = games::forms::KL8_HISTORY + MAX_REPLAY;
-        let draws = if game == Game::Kl8 && count < backfill {
+        let backfill = plan_history(game, Form::Multiple) + MAX_REPLAY;
+        let draws = if matches!(game, Game::Kl8 | Game::Ssq) && count < backfill {
             match self.official.history(game, backfill).await {
                 Ok(draws) => draws,
                 Err(error) => {
-                    eprintln!("快乐8历史补录失败，继续同步近期数据 {error:#}");
+                    eprintln!("{}历史补录失败，继续同步近期数据 {error:#}", game.name());
                     self.official.history(game, regular).await?
                 }
             }
@@ -387,7 +387,7 @@ impl Lab {
 
     fn freeze_game(&self, game: Game, now: impl Fn() -> DateTime<Utc>) -> anyhow::Result<()> {
         let at = now();
-        // Avoid loading the entire KL8 window on every scheduler tick.
+        // Only load the full strategy history when a freeze is due.
         let Some(latest) = self.store()?.history(game, 1)?.pop() else {
             return Ok(());
         };
@@ -1040,6 +1040,91 @@ mod tests {
         draw.main.reverse();
         lab.store()?.ingest(&[draw], Utc::now())?;
         assert!(!Arc::ptr_eq(&latest, &replay(20)?));
+        Ok(())
+    }
+
+    #[test]
+    fn ssq_preview_freeze_and_replay_share_the_same_vote_window() -> anyhow::Result<()> {
+        let lab = lab_fixture()?;
+        let game = Game::Ssq;
+        let end = NaiveDate::from_ymd_opt(2026, 12, 13).unwrap();
+        let history: Vec<_> = (0..=games::SSQ_HISTORY as u64)
+            .rev()
+            .map(|offset| end - chrono::Days::new(offset))
+            .map(|date| {
+                let mut main: Vec<_> = (0..6)
+                    .map(|i| (1 + (date.ordinal() + i * 5) % 33) as u8)
+                    .collect();
+                main.sort_unstable();
+                Draw {
+                    game,
+                    issue: game.issue_for(date.year(), date.ordinal()),
+                    date,
+                    main,
+                    extra: vec![(1 + date.ordinal() % 16) as u8],
+                    special: None,
+                    prizes: BTreeMap::new(),
+                    source: "fixture".into(),
+                    pool: None,
+                }
+            })
+            .collect();
+        let latest = history.last().unwrap();
+        let next = lab.calendar.next(latest).unwrap();
+        lab.store()?.ingest(&history, next.freeze_at)?;
+        let preview = |form| {
+            lab.preview(
+                game,
+                "standard",
+                form,
+                ARCHIVE_TICKETS,
+                Role::Primary,
+                PreviewSizing::Default,
+            )
+            .map(|value| value.unwrap())
+        };
+        let single = preview(Form::Single)?;
+        let banker = preview(Form::DantuoBoth)?;
+        assert_eq!(single.plan.trace.sample_size, Some(games::SSQ_HISTORY));
+        assert_eq!(banker.plan.trace.sample_size, single.plan.trace.sample_size);
+        assert!(
+            single
+                .plan
+                .trace
+                .main_ranks
+                .iter()
+                .all(|r| r.votes.is_some())
+        );
+        assert!(!single.frozen && !banker.frozen);
+        lab.freeze_game(game, || next.freeze_at)?;
+        let drawn = Draw {
+            issue: next.issue.clone(),
+            date: next.date,
+            ..latest.clone()
+        };
+        let plans = [single.plan, banker.plan];
+        for plan in &plans {
+            let frozen = preview(plan.form)?;
+            assert!(frozen.frozen);
+            assert_eq!(
+                serde_json::to_value(plan)?,
+                serde_json::to_value(frozen.plan)?
+            );
+        }
+        lab.store()?.ingest(&[drawn], next.draw_at)?;
+        for plan in plans {
+            let budget = budgets::list(game, "standard", plan.form)?
+                .into_iter()
+                .find(|b| b.option.is_default)
+                .unwrap();
+            let detail = lab
+                .replay(game, &next.issue, "standard", &budget, Role::Primary, 10)?
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(plan)?,
+                serde_json::to_value(detail.plan)?
+            );
+        }
         Ok(())
     }
 

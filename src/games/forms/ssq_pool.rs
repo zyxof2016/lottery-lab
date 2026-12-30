@@ -3,15 +3,13 @@ use crate::{
     domain::{NumberZone, PoolEvidence, PoolPick, Role},
     games::{Request, ssq},
 };
-use std::cmp::Reverse;
 
 /// Picks the bankers and pools whose expanded tickets have the highest summed strategy score.
 ///
 /// A ticket scores the sum of its numbers, so the total is each number's score times the tickets
 /// it sits in. Bankers sit in every ticket and pool numbers share the open places, which makes
 /// the top-ranked numbers the best bankers and the next ones the best pool.
-pub(super) fn select(request: &Request<'_>, specs: &[ZoneSpec]) -> Selected {
-    let scores = ssq::scores(request);
+pub(super) fn select(request: &Request<'_>, specs: &[ZoneSpec], scores: &ssq::Scores) -> Selected {
     let challenger = request.role == Role::Challenger;
     let tickets = specs
         .iter()
@@ -25,13 +23,7 @@ pub(super) fn select(request: &Request<'_>, specs: &[ZoneSpec]) -> Selected {
             Field::Main => &scores.red[..],
             _ => &scores.blue[..],
         };
-        let mut rng = request.rng(spec.label);
-        let mut ranked: Vec<_> = (spec.min..=spec.max)
-            .map(|number| (Reverse(values[usize::from(number)]), rng.next(), number))
-            .collect();
-        ranked.sort_unstable();
-        let ranked: Vec<_> = ranked.into_iter().map(|(_, _, number)| number).collect();
-
+        let ranked = ssq::number_order(request, spec.label, values);
         let pooled = tickets * spec.take / (spec.total - spec.fixed);
         let picks = ranked[..spec.total]
             .iter()
@@ -41,9 +33,11 @@ pub(super) fn select(request: &Request<'_>, specs: &[ZoneSpec]) -> Selected {
                 let score = values[usize::from(number)];
                 let uses = if banker { tickets } else { pooled };
                 total += uses * score;
-                let basis = if !challenger {
+                let basis = if let (Field::Main, Some(votes)) = (spec.field, &scores.votes) {
+                    format!("获 {} 票，综合 {score} 分", votes[number as usize])
+                } else if !challenger {
                     format!("加权出现 {score} 次")
-                } else if score == request.history.len() {
+                } else if score == scores.sample {
                     format!("样本内未开出，遗漏按 {score} 期计")
                 } else {
                     format!("已遗漏 {score} 期")
@@ -81,18 +75,23 @@ pub(super) fn select(request: &Request<'_>, specs: &[ZoneSpec]) -> Selected {
 
 pub(super) const SHAPE_RULE: &str = "展开注数相同且有多种红球胆拖规格时，比较主策略在各规格下能达到的最高总分，取最高的规格。同分优先少胆。";
 
-pub(super) fn selection_order(role: Role, automatic: bool, ticket_reason: &str) -> Vec<String> {
-    let mut order = vec![if role == Role::Challenger {
-        "红球和蓝球各自按遗漏期数计分，即距最近一次开出隔了多少期。样本内没开出的号码按样本期数计。"
-            .into()
+pub(super) fn selection_order(
+    request: &Request<'_>,
+    automatic: bool,
+    ticket_reason: &str,
+) -> Vec<String> {
+    let mut order = if request.role == Role::Challenger {
+        vec!["按最近最多 90 期的红球和蓝球遗漏期数计分。样本内没开出的号码按样本期数计。".into()]
     } else {
-        format!(
-            "红球和蓝球各自按近 {} 期的出现次数计分，最近 {} 期每次按 {} 次计。",
+        let mut rules = ssq::red_rules(ssq::uses_consensus(request));
+        rules.push(format!(
+            "蓝球按近 {} 期的出现次数计分，最近 {} 期每次按 {} 次计。",
             ssq::WINDOW,
             ssq::RECENT_DRAWS,
             ssq::RECENT_WEIGHT
-        )
-    }];
+        ));
+        rules
+    };
     if automatic {
         order.push(SHAPE_RULE.into());
     }
@@ -175,7 +174,7 @@ mod tests {
             for role in [Role::Primary, Role::Challenger] {
                 let request = request("2026041", role, &history);
                 let scores = ssq::scores(&request);
-                let selected = select(&request, &shape.specs);
+                let selected = select(&request, &shape.specs, &scores);
                 assert_eq!(
                     selected.total,
                     expanded_total(&scores, &selected.zones),
@@ -233,7 +232,10 @@ mod tests {
             draw.extra = vec![if index == 0 { 2 } else { 1 }];
         }
         let shape = sizing::prepare(Game::Ssq, "standard", Form::Dantuo, "3:4,0:1")?;
-        let zones = |role| select(&request("2026041", role, &history), &shape.specs).zones;
+        let zones = |role| {
+            let request = request("2026041", role, &history);
+            select(&request, &shape.specs, &ssq::scores(&request)).zones
+        };
 
         let primary = zones(Role::Primary);
         assert!(primary[0].fixed.iter().all(|n| (2..=6).contains(n)));
@@ -255,7 +257,8 @@ mod tests {
         let mut reds = BTreeSet::new();
         for issue in 1..=40 {
             let issue = Game::Ssq.issue_for(2026, issue);
-            let selected = select(&request(&issue, Role::Primary, &[]), &shape.specs);
+            let request = request(&issue, Role::Primary, &[]);
+            let selected = select(&request, &shape.specs, &ssq::scores(&request));
             reds.extend(selected.zones[0].pool.iter().copied());
             blues.insert(selected.zones[1].pool[0]);
         }

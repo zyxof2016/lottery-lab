@@ -52,6 +52,12 @@ pub fn single_order(game: Game, play: &str, role: Role, version: &str) -> Vec<St
         ];
     }
     let challenger = role == Role::Challenger;
+    if game == Game::Ssq && matches!(version, super::ssq::VERSION | super::ssq::SHORT_VERSION) {
+        let mut rules = super::ssq::red_rules(version == super::ssq::VERSION);
+        rules.push("取前 24 红，每 4 注用完一轮。首轮按名次分成 4 组，后两轮按列轮换，任意两注最多重合 2 红。".into());
+        rules.push("按期次种子不放回抽取蓝球，前 8 注和后 4 注各按升序分配。".into());
+        return rules;
+    }
     let rules: &[&str] = match game {
         Game::Ssq if version.ends_with("prefix-v2") => &[
             if challenger {
