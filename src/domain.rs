@@ -324,6 +324,8 @@ pub struct BankerTrial {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct TrialZone {
     pub index: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked: Vec<u8>,
     pub fixed: Vec<u8>,
     pub models: Vec<TrialModel>,
     pub ranking: Vec<TrialPick>,

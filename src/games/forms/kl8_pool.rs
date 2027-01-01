@@ -45,7 +45,7 @@ pub(super) fn plan(request: &Request<'_>, form: Form) -> anyhow::Result<Plan> {
             plan.version = "kl8-interleaved-v1".into();
         } else {
             plan.name = "胆拖分区轮选去重".into();
-            plan.version = "kl8-bands-distinct-v2".into();
+            plan.version = "kl8-bands-distinct-v3".into();
         }
         return Ok(plan);
     }
@@ -55,7 +55,7 @@ pub(super) fn plan(request: &Request<'_>, form: Form) -> anyhow::Result<Plan> {
             ("复式综合加权（样本不足）", "lottery-weighted-v1")
         }
         (Role::Primary, Form::Multiple) => ("复式多模型轮选", "lottery-rotation-v1"),
-        (Role::Primary, _) => ("转移评分胆拖", "transition-bankers-v2"),
+        (Role::Primary, _) => ("递进选号胆拖", "progressive-bankers-v1"),
         (_, Form::Multiple) => ("同票型随机对照", "uniform-v1"),
         _ => ("同票型随机对照", "uniform-best-line-v1"),
     };
@@ -77,7 +77,7 @@ pub(super) fn selection_order(role: Role, form: Form, ticket_reason: &str) -> Ve
     } else {
         steps.push("为同玩法实验策略的全部复式规格留出号码。".into());
         steps.push("按 01 至 10、11 至 20 等八区分组，按期次打乱区序和区内顺序。每轮从仍有候选的区各取一个，先取胆码再取拖码。".into());
-        steps.push("若展开后有一注与单式主策略的 12 注参考票重复，从后向前找该注拖码，优先用同区未选号码替换。保持胆码和注数，找不到合适的同区号码则保留原票。".into());
+        steps.push("按本玩法最大可用号码池和第一胆统一检查与 12 注参考单式的重合。优先从后向前用同区号码替换，再按相同顺序取各档胆码和拖码。".into());
     }
     steps.push(ticket_reason.into());
     steps
@@ -199,7 +199,23 @@ pub(super) fn challenger_order(
         order.extend(band_order(&reference, &order));
         if form.is_dantuo() {
             order.reverse();
-            avoid_reference_lines(&mut order[..80 - capacity], spec, plan);
+            // Every legal line contains the first banker. Check once against
+            // the largest possible pool, before slicing for a specific tier.
+            let max_fixed = width - crate::games::kl8::minimum_positive_hits(width);
+            let total = (width + 1..=80 - capacity)
+                .take_while(|&size| {
+                    manual::combinations(size - max_fixed, width - max_fixed)
+                        <= u128::from(max_lines)
+                })
+                .last()
+                .unwrap();
+            let common = ZoneSpec {
+                fixed: 1,
+                take: width - 1,
+                total,
+                ..*spec
+            };
+            avoid_reference_lines(&mut order[..80 - capacity], &common, plan);
         }
     }
     order
@@ -301,6 +317,78 @@ mod tests {
     }
 
     #[test]
+    fn progressive_bankers_keep_smaller_sets_and_extra_drags_keep_every_ticket()
+    -> anyhow::Result<()> {
+        let mut history = kl8_lottery::fixture();
+        history.extend(kl8_lottery::fixture().into_iter().take(180));
+        let req = Request {
+            history: &history,
+            issue: "2027001",
+            ..request("pick10", Role::Primary)
+        };
+        let generate = |req: &Request, k: usize, total: usize| {
+            let shape = sizing::prepare(
+                req.game,
+                req.play,
+                Form::Dantuo,
+                &format!("{k}:{}", total - k),
+            )?;
+            generate_sized(req, &shape, SizingMode::Custom)
+        };
+        let mut previous: Option<Plan> = None;
+        for k in 1..=5 {
+            let small = generate(&req, k, 11)?;
+            let large = generate(&req, k, 12)?;
+            let a = &small.structure.as_ref().unwrap().zones[0];
+            let b = &large.structure.as_ref().unwrap().zones[0];
+            assert_eq!(a.fixed, b.fixed);
+            assert!(a.pool.iter().all(|n| b.pool.contains(n)));
+            assert!(
+                small
+                    .tickets
+                    .iter()
+                    .all(|ticket| large.tickets.contains(ticket))
+            );
+            assert_eq!(small.trace.banker_trial, large.trace.banker_trial);
+            let trial = &small.trace.banker_trial.as_ref().unwrap().zones[0];
+            assert_eq!(trial.fixed.len(), k);
+            assert_eq!(trial.locked.len(), k - 1);
+            let width = [3, 4, 6, 8, 9][k - 1];
+            let play = format!("pick{width}");
+            let narrow = generate(&Request { play: &play, ..req }, k, width + 1)?;
+            assert_eq!(a.fixed, narrow.structure.as_ref().unwrap().zones[0].fixed);
+            assert_eq!(small.trace.banker_trial, narrow.trace.banker_trial);
+            if let Some(low) = previous {
+                let first = &low.structure.as_ref().unwrap().zones[0];
+                assert!(first.fixed.iter().all(|n| a.fixed.contains(n)));
+                assert!(a.pool.iter().all(|n| first.pool.contains(n)));
+                // At equal total size, adding a required number narrows the expansion.
+                assert!(
+                    small
+                        .tickets
+                        .iter()
+                        .all(|ticket| low.tickets.contains(ticket))
+                );
+                let prior = &low.trace.banker_trial.as_ref().unwrap().zones[0];
+                assert_eq!(trial.locked, prior.fixed);
+                assert!(prior.fixed.iter().all(|n| trial.fixed.contains(n)));
+                for (m, model) in trial.models.iter().enumerate() {
+                    for (w, round) in model.rounds.iter().enumerate() {
+                        assert!(
+                            prior.models[m].rounds[w]
+                                .fixed
+                                .iter()
+                                .all(|n| round.fixed.contains(n))
+                        );
+                    }
+                }
+            }
+            previous = Some(small);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn all_presets_follow_rankings_and_keep_challenger_banker_pools_separate() -> anyhow::Result<()>
     {
         let history = kl8_lottery::fixture();
@@ -314,6 +402,7 @@ mod tests {
                 };
                 let mut multiples = Vec::new();
                 let mut banker_union = BTreeSet::new();
+                let mut banker_order = None;
                 for form in [Form::Multiple, Form::Dantuo] {
                     if width < 3 && form.is_dantuo() {
                         continue;
@@ -322,7 +411,7 @@ mod tests {
                         let plan = budget.resolve(&request)?.generate(&request)?;
                         assert_eq!(plan.role, role);
                         let prefix = if form.is_dantuo() {
-                            "kl8-transition-bankers-v2-"
+                            "kl8-progressive-bankers-v1-"
                         } else {
                             "kl8-lottery-rotation-v1-"
                         };
@@ -332,6 +421,9 @@ mod tests {
                             role == Role::Challenger
                         );
                         let order = &plan.trace.pool_evidence[0].reference;
+                        if form.is_dantuo() {
+                            assert_eq!(banker_order.get_or_insert_with(|| order.clone()), order);
+                        }
                         assert_eq!(
                             order.iter().copied().collect::<BTreeSet<_>>(),
                             (1..=80).collect()

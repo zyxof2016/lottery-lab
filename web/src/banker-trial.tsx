@@ -9,12 +9,12 @@ export function TrialEvidence({ game, plan }: { game: Game; plan: Plan }) {
   if (!trial || !structure) return null
   return <div className="trial-evidence">
     <h3>多轮选胆对照 <small>仅供验证</small></h3>
-    {trial.zones.map(zone => <ZoneEvidence key={zone.index} game={game} zone={zone} original={structure.zones[zone.index]} />)}
+    {trial.zones.map(zone => <ZoneEvidence key={zone.index} game={game} zone={zone} progressive={trial.version === 'kl8-progressive-vote-v1'} original={structure.zones[zone.index]} />)}
     <p>同池同价，仅调整胆拖分配。主策略票面和记账保持原样。</p>
   </div>
 }
 
-function ZoneEvidence({ game, zone, original }: { game: Game; zone: TrialZone; original: TicketStructure['zones'][number] }) {
+function ZoneEvidence({ game, zone, original, progressive }: { game: Game; zone: TrialZone; progressive: boolean; original: TicketStructure['zones'][number] }) {
   const [method, setMethod] = useState(0)
   const model = zone.models[method]
   const numbers = (values: number[]) => values.map(n => pad(n, game)).join(' ')
@@ -25,11 +25,12 @@ function ZoneEvidence({ game, zone, original }: { game: Game; zone: TrialZone; o
     <div>多轮对照 <b>{numbers(zone.fixed)}</b></div>
     <details>
       <summary>查看 30 轮测算与得分 <ChevronDown size={15} /></summary>
+      {progressive && <p>按胆数逐位测算，本轮取共用顺序前 {zone.ranking.length} 个候选。{zone.locked?.length ? '沿用较少胆数的对照胆码 ' + numbers(zone.locked) + '，只补一胆。' : '每种方法先选第一胆。'}</p>}
       <p>用此前 480 期数据。每种方法至少 3 个窗口选中同一号码才累加权重，6 轮选胆均相同的方法只计第一种。拖码需至少两种方法支持才能升为胆码，同分沿用主策略顺序。{game === 'kl8' && '保留重号上限及初选跳号限制。'}</p>
       <div className="table-wrap"><table aria-label={original.label + '多轮得分'}>
         <thead><tr><th>号码</th><th>支持方法</th><th>得分</th><th>对照</th></tr></thead>
         <tbody>{zone.ranking.map(pick => <tr key={pick.number}>
-          <td>{pad(pick.number, game)}</td><td>{pick.support} 种</td><td>{pick.points}</td><td>{zone.fixed.includes(pick.number) ? '胆' : '拖'}</td>
+          <td>{pad(pick.number, game)}</td><td>{pick.support} 种</td><td>{pick.points}</td><td>{zone.locked?.includes(pick.number) ? '原胆' : zone.fixed.includes(pick.number) ? '胆' : '拖'}</td>
         </tr>)}</tbody>
       </table></div>
       <label className="rank-control">测算方法

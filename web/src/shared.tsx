@@ -34,14 +34,19 @@ export const games: Record<Game, GameInfo> = {
 export const roleLabels: Record<Role, string> = { primary: '主策略', challenger: '实验策略', baseline: '随机对照' }
 export const roles = ['primary', 'challenger', 'baseline'] as const
 
+export function hasProgressiveBankers(version: string) {
+  return version.startsWith('kl8-progressive-bankers-v1-') || version.startsWith('kl8-bands-distinct-v3-')
+}
+
 // Frozen tickets keep the role assigned when they were generated.
 export function kl8PoolName(version: string) {
   if (version.startsWith('kl8-lottery-rotation-v1-')) return '多模型轮选'
   if (version.startsWith('kl8-lottery-weighted-v1-')) return '综合加权'
+  if (version.startsWith('kl8-progressive-bankers-v1-')) return '递进选号胆拖'
   if (version.startsWith('kl8-transition-bankers-v2-')) return '转移评分胆拖'
   if (version.startsWith('kl8-lottery-bankers-v1-')) return '加权胆拖'
   if (version.startsWith('kl8-interleaved-v1-')) return '分组轮选'
-  if (version.startsWith('kl8-bands-distinct-v2-')) return '分区轮选去重'
+  if (version.startsWith('kl8-bands-distinct-v3-') || version.startsWith('kl8-bands-distinct-v2-')) return '分区轮选去重'
   if (version.startsWith('kl8-bands-v1-')) return '分区轮选'
   if (version.startsWith('kl8-reverse-v1-')) return '反选'
 }

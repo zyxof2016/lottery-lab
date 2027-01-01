@@ -13,7 +13,6 @@ const WINDOW: usize = 90;
 pub(super) enum Rule {
     Frequency,
     Omission,
-    Transition,
 }
 
 impl Rule {
@@ -24,7 +23,6 @@ impl Rule {
         match request.game {
             Game::Dlt => Some(Self::Frequency),
             Game::Qlc => Some(Self::Omission),
-            Game::Kl8 if specs[0].fixed >= 3 => Some(Self::Transition),
             _ => None,
         }
     }
@@ -33,7 +31,6 @@ impl Rule {
         match self {
             Self::Frequency => "-banker-frequency-v1",
             Self::Omission => "-banker-gap-v1",
-            Self::Transition => "-banker-lift-v1",
         }
     }
 
@@ -44,7 +41,6 @@ impl Rule {
         match self {
             Self::Frequency => "在已选号码池内，前后区分别按最近 90 期本区出现次数从高到低取胆。".into(),
             Self::Omission => "在已选号码池内，按最近 90 期遗漏期数从高到低取胆。基本号和特别号都算开出，未开出按 90 期计。".into(),
-            Self::Transition => "三胆及以上在已选池内复排。取最近 90 期组成 89 对相邻开奖，按前一期与上期的重号数给后一期号码加分。总分乘 89，减去该号在后 89 期的出现次数乘全部重号数。按得分从高到低取胆，保留重号限制及初选跳过的号码限制。".into(),
         }
     }
 
@@ -75,24 +71,6 @@ impl Rule {
                     }
                 }
             }
-            Self::Transition => {
-                let latest = &history.last().unwrap().main;
-                let mut counts = [0; 81];
-                let mut total = 0;
-                // Enumerate adjacent draws only. Center the weights using the
-                // same 89 target draws so a constant overlap gives a zero score.
-                for pair in history.windows(2) {
-                    let weight = pair[0].main.iter().filter(|n| latest.contains(n)).count() as i32;
-                    total += weight;
-                    for &n in &pair[1].main {
-                        counts[n as usize] += 1;
-                        scores[n as usize] += weight;
-                    }
-                }
-                for (score, count) in scores.iter_mut().zip(counts) {
-                    *score = *score * (history.len() as i32 - 1) - total * count;
-                }
-            }
         }
         scores
     }
@@ -103,7 +81,6 @@ impl Rule {
         spec: ZoneSpec,
         pool: &mut [u8],
         sources: &mut BTreeMap<u8, String>,
-        skipped: Option<u8>,
     ) {
         if spec.fixed == 0 || history.len() < WINDOW {
             return;
@@ -112,26 +89,8 @@ impl Rule {
         let scores = self.scores(history, spec.field);
         let mut ranked = pool.to_vec();
         ranked.sort_by_key(|&n| Reverse(scores[n as usize]));
-        let mut fixed = Vec::with_capacity(spec.fixed);
-        let mut repeats = 0;
-        let latest = &history.last().unwrap().main;
-        for n in ranked {
-            if Some(n) == skipped {
-                continue;
-            }
-            if matches!(self, Self::Transition) && latest.contains(&n) {
-                if repeats == spec.fixed / 2 {
-                    continue;
-                }
-                repeats += 1;
-            }
-            fixed.push(n);
-            if fixed.len() == spec.fixed {
-                break;
-            }
-        }
-        // The original bankers always form a feasible subset. Preserve
-        // the original relative order of every number that stays a drag.
+        let fixed = &ranked[..spec.fixed];
+        // Preserve the original relative order of every number that stays a drag.
         debug_assert_eq!(fixed.len(), spec.fixed);
         pool.sort_by_key(|n| fixed.iter().position(|v| v == n).unwrap_or(spec.fixed));
         for &n in pool.iter() {
@@ -139,7 +98,6 @@ impl Rule {
             let metric = match self {
                 Self::Frequency => format!("近 90 期本区出现 {score} 次"),
                 Self::Omission => format!("遗漏 {score} 期（含特别号）"),
-                Self::Transition => format!("池内转移得分 {score}"),
             };
             let origin = sources.get_mut(&n).unwrap();
             *origin = format!("{metric}，初选依据为{origin}");
@@ -152,7 +110,7 @@ mod tests {
     use super::*;
     use crate::{
         domain::Form,
-        games::forms::{self, SizingMode, kl8_lottery, sizing},
+        games::forms::{self, SizingMode, sizing},
     };
 
     fn fixture(game: Game) -> Vec<Draw> {
@@ -182,12 +140,12 @@ mod tests {
         let mut pool = [6, 1, 7, 2, 8, 9];
         let mut sources = pool.iter().map(|&n| (n, String::new())).collect();
         let zone = forms::set("前区", Field::Main, 35, 5, 6, 2);
-        Rule::Frequency.assign(&history[..89], zone, &mut pool, &mut sources, None);
+        Rule::Frequency.assign(&history[..89], zone, &mut pool, &mut sources);
         assert_eq!(pool, [6, 1, 7, 2, 8, 9]);
-        Rule::Frequency.assign(&history, zone, &mut pool, &mut sources, None);
+        Rule::Frequency.assign(&history, zone, &mut pool, &mut sources);
         assert_eq!(pool, [1, 2, 6, 7, 8, 9]);
         let back = forms::set("后区", Field::Extra, 12, 2, 6, 1);
-        Rule::Frequency.assign(&history, back, &mut pool, &mut sources, None);
+        Rule::Frequency.assign(&history, back, &mut pool, &mut sources);
         assert_eq!(pool, [6, 1, 2, 7, 8, 9]);
     }
 
@@ -198,41 +156,10 @@ mod tests {
         let mut pool = [1, 9, 8, 15, 11, 10, 2, 3];
         let mut sources = pool.iter().map(|&n| (n, String::new())).collect();
         let zone = forms::set("号码", Field::Main, 30, 7, 8, 3);
-        Rule::Omission.assign(&history, zone, &mut pool, &mut sources, None);
+        Rule::Omission.assign(&history, zone, &mut pool, &mut sources);
         assert_eq!(pool, [15, 11, 10, 1, 9, 8, 2, 3]);
         assert!(sources[&8].contains("遗漏 1 期"));
         assert!(sources[&9].contains("遗漏 0 期"));
-    }
-
-    #[test]
-    fn kl8_transition_centers_on_the_same_successor_draws() {
-        let mut history = fixture(Game::Kl8);
-        history[1].main = (21..=40).collect();
-        history[3].main = (41..=60).collect();
-        let scores = Rule::Transition.scores(&history[..4], Field::Main);
-        assert_eq!(scores, [0; 81]);
-        history[0].main = (41..=60).collect();
-        let scores = Rule::Transition.scores(&history[..4], Field::Main);
-        assert_eq!(
-            (scores[21], scores[1], scores[41], scores[61]),
-            (40, -20, -20, 0)
-        );
-    }
-
-    #[test]
-    fn kl8_keeps_the_excluded_banker_out_and_respects_repeat_cap() {
-        let history = fixture(Game::Kl8);
-        let mut pool = [1, 2, 3, 21, 22, 23, 24, 25];
-        let mut sources = pool.iter().map(|&n| (n, String::new())).collect();
-        let zone = forms::set("号码", Field::Main, 80, 7, 8, 3);
-        assert!(
-            Rule::Transition
-                .scores(&history, zone.field)
-                .iter()
-                .all(|&v| v == 0)
-        );
-        Rule::Transition.assign(&history, zone, &mut pool, &mut sources, Some(1));
-        assert_eq!(pool, [2, 21, 22, 1, 3, 23, 24, 25]);
     }
 
     #[test]
@@ -241,13 +168,8 @@ mod tests {
         for (game, play, form, sizes) in [
             (Game::Dlt, "standard", Form::DantuoBoth, "3:3,1:2"),
             (Game::Qlc, "standard", Form::Dantuo, "3:5"),
-            (Game::Kl8, "pick8", Form::Dantuo, "3:6"),
         ] {
-            let history = if game == Game::Kl8 {
-                kl8_lottery::fixture()
-            } else {
-                fixture(game)
-            };
+            let history = fixture(game);
             let issue = game.issue_for(2027, 1);
             let selection = sizing::prepare(game, play, form, sizes)?;
             let request = Request {
@@ -264,22 +186,14 @@ mod tests {
             assert!(plan.version.contains("-banker-"));
             assert_eq!(plan.tickets, generate(&request)?.tickets);
             for (i, z) in plan.structure.as_ref().unwrap().zones.iter().enumerate() {
-                let mut original = if game == Game::Kl8 {
-                    kl8_lottery::select(&history, selection.specs[i])
-                        .order
-                        .iter()
-                        .map(|row| row.0)
-                        .collect::<Vec<_>>()
-                } else {
-                    generate(&Request {
-                        history: &[],
-                        ..request
-                    })?
-                    .trace
-                    .pool_evidence[i]
-                        .reference
-                        .clone()
-                };
+                let mut original = generate(&Request {
+                    history: &[],
+                    ..request
+                })?
+                .trace
+                .pool_evidence[i]
+                    .reference
+                    .clone();
                 original.truncate(z.fixed.len() + z.pool.len());
                 original.sort_unstable();
                 let mut selected = z.fixed.clone();

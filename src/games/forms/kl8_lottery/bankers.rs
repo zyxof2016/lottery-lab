@@ -39,31 +39,78 @@ pub(in crate::games::forms) fn take_ranked(
         .collect()
 }
 
-pub(super) fn ranked_bankers(history: &[Draw], count: usize) -> RankedBankers {
-    let latest = history.last().map_or(&[][..], |d| d.main.as_slice());
-    let ranking = if history.len() < 2 {
-        Stats::new(history).weighted(None)
-    } else {
-        transition(history)
-    };
-    let mut picks = take_ranked(&ranking, latest, count, None);
-    let mut skipped = None;
-    // Compare unadjusted, capped shortlists. Replaying the preceding prefix
-    // needs no archive lookup and never recursively applies substitutions.
-    if history.len() >= 3
-        && let Some(&(n, _)) = picks.iter().rev().find(|(n, _)| latest.contains(n))
-    {
-        let prior = &history[..history.len() - 1];
-        let previous = take_ranked(&transition(prior), &prior.last().unwrap().main, count, None);
-        if picks
-            .iter()
-            .all(|(a, _)| previous.iter().any(|(b, _)| a == b))
-        {
-            skipped = Some(n);
-            picks = take_ranked(&ranking, latest, count, skipped);
+// Compute each transfer ranking once for all five prefixes. Only the shortlists
+// are count-specific. The comparison never reads a previously frozen ticket.
+pub(super) struct Ranks<'a> {
+    latest: &'a [u8],
+    current: Vec<u8>,
+    prior: Option<(&'a [u8], Vec<u8>)>,
+}
+
+impl<'a> Ranks<'a> {
+    pub(super) fn new(history: &'a [Draw]) -> Self {
+        let current = if history.len() < 2 {
+            Stats::new(history).weighted(None)
+        } else {
+            transition(history)
+        };
+        let latest = history.last().map_or(&[][..], |d| d.main.as_slice());
+        let prior = (history.len() >= 3).then(|| {
+            let prior = &history[..history.len() - 1];
+            (prior.last().unwrap().main.as_slice(), transition(prior))
+        });
+        Self {
+            current,
+            latest,
+            prior,
         }
     }
-    RankedBankers { picks, skipped }
+
+    pub(super) fn at(&self, count: usize, excluded: Option<u8>) -> RankedBankers {
+        let mut picks = take_ranked(&self.current, self.latest, count, excluded);
+        let mut skipped = excluded;
+        if excluded.is_none()
+            && let Some((previous_draw, prior)) = &self.prior
+            && let Some(&(n, _)) = picks.iter().rev().find(|(n, _)| self.latest.contains(n))
+        {
+            let previous = take_ranked(prior, previous_draw, count, None);
+            if picks
+                .iter()
+                .all(|(a, _)| previous.iter().any(|(b, _)| a == b))
+            {
+                skipped = Some(n);
+                picks = take_ranked(&self.current, self.latest, count, skipped);
+            }
+        }
+        RankedBankers { picks, skipped }
+    }
+}
+
+pub(super) fn ranked_bankers(history: &[Draw], count: usize) -> RankedBankers {
+    Ranks::new(history).at(count, None)
+}
+
+// The scores for a given issue are independent of the size of the ticket.
+pub(super) fn lift(history: &[Draw]) -> [i32; 81] {
+    let mut scores = [0; 81];
+    let latest = &history.last().unwrap().main;
+    let mut counts = [0; 81];
+    let mut total = 0;
+    // Enumerate adjacent draws only. Center the weights using the
+    // same 89 target draws so a constant overlap gives a zero score.
+    for pair in history.windows(2) {
+        let weight = pair[0].main.iter().filter(|n| latest.contains(n)).count() as i32;
+        total += weight;
+        for &n in &pair[1].main {
+            counts[n as usize] += 1;
+            scores[n as usize] += weight;
+        }
+    }
+    for (score, count) in scores.iter_mut().zip(counts) {
+        *score = *score * (history.len() as i32 - 1) - total * count;
+    }
+
+    scores
 }
 
 const WINDOWS: [usize; 3] = [240, 120, 60];

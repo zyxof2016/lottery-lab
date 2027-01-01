@@ -1,5 +1,5 @@
 import { ArrowRight, ChevronDown } from 'lucide-react'
-import { money, pad, PanelHeading } from './shared'
+import { hasProgressiveBankers, money, pad, PanelHeading } from './shared'
 import type { Comparison, ComparisonValue, Game, Plan, PlanResult, TicketStructure, Tier } from './types'
 
 type Zone = TicketStructure['zones'][number]
@@ -40,6 +40,7 @@ export function TierPanel({ game, tier: base, original, retained, onChange, resu
   const kept = legacyRetained ? tier.count : tier.kept
   const lost = legacyRetained ? [] : tier.settlement?.lost ?? []
   const all = kept === tier.count
+  const progressiveKl8 = hasProgressiveBankers(plan.version)
   const lower = tier.settlement
   const multiple = plan.cost / tier.cost
   const extra = plan.tickets.length - tier.count
@@ -54,6 +55,7 @@ export function TierPanel({ game, tier: base, original, retained, onChange, resu
     <div aria-live="polite">
       {original.retention
         ? <p className={all ? 'tier-complete' : 'tier-warning'}>保留 {kept}/{tier.count} 注（{Math.round(100 * kept / tier.count)}%） · {all ? '新增 ' + extra + ' 注不同组合' : '未完整保留 ' + money(tier.cost) + ' 档'}</p>
+        : progressiveKl8 ? <p className={all ? 'tier-complete' : 'tier-warning'}>与 {money(tier.cost)} 档相比，保留 {kept}/{tier.count} 注，新增 {plan.tickets.length - kept} 注。{!all && '请核对胆码数与号码池大小。'}</p>
         : <p>各档独立组票。与 {money(tier.cost)} 档有 {kept} 注相同，本档另有 {plan.tickets.length - kept} 注不同组合。</p>}
       {plan.baseCount ? <p>本档需要分票。请分别核对原号码组和另列单式。</p> :
         !tier.lowerSplit && plan.structure.zones.map((z, i) => tier.zones[i] && changes(game, tier.zones[i], z))}

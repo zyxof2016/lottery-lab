@@ -61,6 +61,7 @@ export type Tier = {
 }
 export type TrialZone = {
   index: number
+  locked?: number[]
   fixed: number[]
   models: { name: string; counted: boolean; rounds: { window: number; weight: number; fixed: number[] }[] }[]
   ranking: { number: number; support: number; points: number }[]

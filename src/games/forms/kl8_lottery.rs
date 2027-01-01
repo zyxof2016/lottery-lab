@@ -107,48 +107,114 @@ fn repeat_limit(size: usize) -> usize {
     unreachable!()
 }
 
-fn select_bankers(
-    history: &[Draw],
-    count: usize,
-    steps: &mut Vec<String>,
-    order: &mut Vec<(u8, String)>,
-) -> Option<u8> {
-    if let Some((numbers, window)) = bankers::select(history, count) {
-        steps.push(format!("在验证期之前选定 {window} 期窗口，近 120 期的胆码全中表现通过筛选，采用该窗口的频次排序。"));
-        order.extend(
-            numbers
-                .into_iter()
-                .map(|n| (n, format!("{window} 期频次筛选"))),
-        );
-        return None;
-    }
+const BANKERS: usize = 5;
+const CANDIDATES: usize = 11;
+const SHORT_WINDOW: usize = 90;
 
+// One consistent order for pick 3 through pick 10. Each new position keeps
+// all previous positions, including when a repeat becomes eligible later.
+fn banker_prefix(
+    history: &[Draw],
+    weighted: &[u8],
+    steps: &mut Vec<String>,
+) -> (Vec<(u8, String)>, Option<u8>) {
+    let latest = history.last().map_or(&[][..], |d| d.main.as_slice());
+    let ranks = bankers::Ranks::new(history);
+    let lift = (history.len() >= SHORT_WINDOW)
+        .then(|| bankers::lift(&history[history.len() - SHORT_WINDOW..]));
+    let mut prefix: Vec<(u8, String)> = Vec::with_capacity(80);
+    let mut excluded = None;
     let label = if history.len() < 2 {
-        steps.push("不足两期开奖，暂按分段加权排名取胆。".into());
         "分段加权"
     } else {
-        if count <= 2 {
-            steps.push(if history.len() < bankers::MIN_HISTORY {
-                "历史不足 240 期，暂不启用单胆或双胆频次筛选。".into()
-            } else {
-                "先从 240、120、60 期窗口中选出一个，再用后续 120 期检验胆码全中表现。频次候选未通过筛选，采用转移排名。".into()
-            });
-        }
-        let pairs = (history.len() - 1).min(TRANSITIONS);
-        steps.push(format!("查看最近 {pairs} 对相邻开奖。对上期的每个号码，统计它开出后下一期各候选号码的出现频率。平滑后取平均，减去候选自身的同期频率，按差值从高到低取胆。上期开出、连续开出均不另加分。"));
         "转移排名"
     };
-    let ranked = bankers::ranked_bankers(history, count);
-    if let Some(n) = ranked.skipped {
-        steps.push(format!("本期初选与上期按相同规则重算的初选整组相同。跳过其中排名最低的上期开奖号 {n:02}，按原排名补足胆码。该号仍可入选拖码。"));
+    steps.push("选三至选十共用同一期的号码顺序。先逐个确定前五位，选几胆就取前几位，其后依次作拖码。加胆时保留已有胆码。".into());
+    if history.len() >= 2 {
+        let pairs = (history.len() - 1).min(TRANSITIONS);
+        steps.push(format!("参考最近 {pairs} 对相邻开奖，对上期各号码的后续出现频率做平滑，取平均后减去候选自身的同期频率。单胆和双胆可用通过验证的频次结果，双胆必须包含第一胆。"));
+    } else {
+        steps.push("不足两期开奖，按分段加权顺序补足胆码。".into());
     }
-    order.extend(
-        ranked
+    for count in 1..=BANKERS {
+        let repeats = prefix.iter().filter(|(n, _)| latest.contains(n)).count();
+        let allowed = |n: &u8| {
+            !prefix.iter().any(|(v, _)| n == v)
+                && (!latest.contains(n) || repeats < bankers::repeat_limit(count))
+        };
+        if let Some((numbers, window)) = bankers::select(history, count)
+            && prefix.iter().all(|(n, _)| numbers.contains(n))
+            && let Some(&n) = numbers.iter().find(|n| Some(**n) != excluded && allowed(n))
+        {
+            prefix.push((n, format!("{window} 期频次筛选")));
+            steps.push(format!(
+                "第 {count} 胆采用通过最近 120 期验证的 {window} 期频次候选。"
+            ));
+            continue;
+        }
+        let ranked = ranks.at(count, excluded);
+        if let Some(n) = ranked.skipped
+            && excluded.is_none()
+            && !prefix.iter().any(|item| item.0 == n)
+        {
+            excluded = Some(n);
+            steps.push(format!(
+                "初选与上期相同，跳过未锁定的上期开奖号 {n:02}，该号仍可作拖码。"
+            ));
+        }
+        let mut candidates: Vec<_> = ranked
             .picks
             .into_iter()
-            .map(|(n, rank)| (n, format!("{label}第 {rank} 名"))),
-    );
-    ranked.skipped
+            .map(|(n, i)| (n, format!("{label}第 {i} 名")))
+            .collect();
+        if count >= 3
+            && let Some(scores) = lift.as_ref()
+        {
+            // Use the same reference size as the minimum pick-10 pool at
+            // every tier. Actual ticket width and cost never affect this vote.
+            let mut repeats = candidates
+                .iter()
+                .filter(|(n, _)| latest.contains(n))
+                .count();
+            let cap = repeat_limit(CANDIDATES);
+            for (i, &n) in weighted.iter().enumerate() {
+                if candidates.iter().any(|v| v.0 == n) {
+                    continue;
+                }
+                if latest.contains(&n) {
+                    if repeats >= cap {
+                        continue;
+                    }
+                    repeats += 1;
+                }
+                candidates.push((n, format!("综合评分第 {} 名", i + 1)));
+                if candidates.len() == CANDIDATES {
+                    break;
+                }
+            }
+            candidates.sort_by_key(|v| std::cmp::Reverse(scores[v.0 as usize]));
+        }
+        // The initial capped shortlist already contains enough non-repeats
+        // to extend every valid shorter prefix.
+        let (n, mut source) = candidates
+            .into_iter()
+            .find(|(n, _)| Some(*n) != excluded && allowed(n))
+            .unwrap();
+        if count >= 3
+            && let Some(scores) = lift.as_ref()
+        {
+            source = format!("近 90 期转移得分 {}，{source}", scores[n as usize]);
+        }
+        prefix.push((n, source));
+    }
+    if lift.is_some() {
+        steps.push("第 3 至 5 位各按对应胆数初选，再用选十的综合评分补到 11 个候选。按近 90 期转移得分逐位补选，同分保留初选顺序。".into());
+    }
+    steps.push("单胆允许重号，双胆和三胆最多 1 个上期号，四胆和五胆最多 2 个。后续拖码统一按选十的分段加权、分区、遗漏、重号和邻号排序。".into());
+    for (i, (_, source)) in prefix.iter_mut().enumerate() {
+        *source = format!("共用顺序第 {} 位，{source}", i + 1);
+    }
+    (prefix, excluded)
 }
 
 pub(super) fn select(history: &[Draw], spec: ZoneSpec) -> Selection {
@@ -157,58 +223,55 @@ pub(super) fn select(history: &[Draw], spec: ZoneSpec) -> Selection {
     if spec.fixed == 0 && history.len() >= MIN_ROTATION {
         return rotation(history, &stats);
     }
-
     let mut steps = Vec::new();
-    let mut skipped_banker = None;
-    let mut order = Vec::with_capacity(80);
-    let large = spec.fixed + spec.take >= 7;
-    let (ranking, label) = if spec.fixed == 0 {
-        steps.push("历史不足 100 期，暂用 lottery 普通复式的综合加权排名。".into());
-        (stats.weighted(None), "综合加权")
+    let dantuo = spec.fixed > 0;
+    let ranking = stats.weighted(dantuo.then_some(true));
+    let (mut order, skipped_banker) = if dantuo {
+        banker_prefix(history, &ranking, &mut steps)
     } else {
-        skipped_banker = select_bankers(history, spec.fixed, &mut steps, &mut order);
-        (stats.weighted(Some(large)), "拖码综合评分")
+        steps.push("历史不足 100 期，暂用 lottery 普通复式的综合加权排名。".into());
+        (Vec::with_capacity(80), None)
     };
-
     let latest = history.last().map_or(&[][..], |d| d.main.as_slice());
     let mut repeats = order.iter().filter(|(n, _)| latest.contains(n)).count();
-    if spec.fixed > 0 {
-        if spec.fixed == 1 {
-            steps.push("单胆允许选取上期开奖号。".into());
-        } else {
-            let maximum = bankers::repeat_limit(spec.fixed);
-            steps.push(format!(
-                "{} 个胆码中最多 {maximum} 个来自上期开奖，初选有 {repeats} 个。超过上限的号码仍可参与拖码排序。",
-                spec.fixed
-            ));
-        }
-        steps.push("排除胆码后，按近 1–10、11–30、31–120 期分段加权，结合分区、遗漏、重号和邻号排序选拖码。".into());
-    }
-    let limit = repeat_limit(spec.total).max(repeats);
+    let limit = repeat_limit(spec.total);
     steps.push(format!(
         "全池最多保留 {limit} 个上期号码，按随机重号分布的 97.5% 分位确定，已选胆码计入上限。"
     ));
-    let mut deferred = Vec::new();
-    for (i, n) in ranking.into_iter().enumerate() {
-        if order[..spec.fixed].iter().any(|&(v, _)| v == n) {
-            continue;
-        }
-        let item = (n, format!("{label}第 {} 名", i + 1));
-        if order.len() < spec.total && latest.contains(&n) {
-            if repeats >= limit {
-                deferred.push(item);
-                continue;
-            }
-            repeats += 1;
-        }
-        order.push(item);
-    }
-    let capped = deferred
-        .iter()
-        .skip(spec.total.saturating_sub(order.len()))
-        .map(|&(n, _)| n)
+    let label = if dantuo {
+        "拖码综合评分"
+    } else {
+        "综合加权"
+    };
+    let mut remaining: Vec<_> = ranking
+        .into_iter()
+        .enumerate()
+        .filter(|(_, n)| !order.iter().any(|v| v.0 == *n))
         .collect();
-    order.extend(deferred);
+    let mut capped = Vec::new();
+    while !remaining.is_empty() {
+        let cap = if dantuo {
+            repeat_limit(order.len() + 1)
+        } else if order.len() < spec.total {
+            limit
+        } else {
+            20
+        };
+        let index = if repeats < cap {
+            0
+        } else {
+            remaining
+                .iter()
+                .position(|(_, n)| !latest.contains(n))
+                .unwrap()
+        };
+        let (i, n) = remaining.remove(index);
+        repeats += usize::from(latest.contains(&n));
+        order.push((n, format!("{label}第 {} 名", i + 1)));
+        if order.len() == spec.total {
+            capped.extend(remaining.iter().take(index).map(|&(_, n)| n));
+        }
+    }
     Selection {
         order,
         capped,
@@ -261,33 +324,56 @@ mod tests {
     }
 
     #[test]
-    fn transition_bankers_and_weighted_drags_respect_the_joint_pool_limit() {
+    fn progressive_order_is_shared_across_widths_and_respects_every_prefix_cap() {
         let history = fixture();
-        for (width, fixed, expected) in [
-            (5, 2, vec![1, 14, 60, 62, 47, 8, 55, 34, 68]),
-            (6, 1, vec![1, 60, 62, 47, 8, 55, 34, 68, 53, 42, 14]),
-            (10, 2, vec![1, 14, 60, 62, 55, 53, 68, 47, 8, 42, 12, 66]),
-            (
-                10,
-                5,
-                vec![1, 14, 27, 40, 53, 60, 62, 55, 68, 47, 8, 42, 12, 66, 34],
-            ),
+        let latest = &history.last().unwrap().main;
+        let mut reference = None;
+        for (width, size, fixed) in [
+            (3, 4, 1),
+            (5, 9, 2),
+            (6, 11, 1),
+            (7, 8, 3),
+            (9, 11, 4),
+            (10, 15, 5),
         ] {
-            let size = expected.len();
             let selection = select(&history, set("号码", Field::Main, 80, width, size, fixed));
-            let selected: Vec<_> = selection.order[..size].iter().map(|x| x.0).collect();
-            assert_eq!(selected, expected);
+            let numbers: Vec<_> = selection.order.iter().map(|v| v.0).collect();
+            assert_eq!(&numbers[..9], [1, 14, 27, 40, 53, 60, 62, 55, 68]);
+            assert_eq!(reference.get_or_insert_with(|| numbers.clone()), &numbers);
+            assert_eq!(numbers.len(), 80);
             assert!(
-                selected
+                selection
+                    .capped
                     .iter()
-                    .filter(|n| history.last().unwrap().main.contains(n))
-                    .count()
-                    <= repeat_limit(size)
+                    .all(|n| latest.contains(n) && !numbers[..size].contains(n))
             );
-            if width == 5 {
-                assert_eq!(selection.capped, [21, 75]);
+            let mut repeats = 0;
+            for (i, n) in numbers.iter().enumerate() {
+                repeats += usize::from(latest.contains(n));
+                assert!(repeats <= repeat_limit(i + 1));
+                if i < BANKERS {
+                    assert!(repeats <= bankers::repeat_limit(i + 1));
+                    assert_ne!(Some(*n), selection.skipped_banker);
+                }
             }
         }
+    }
+
+    #[test]
+    fn kl8_transition_centers_on_the_same_successor_draws() {
+        let mut history = fixture();
+        history[0].main = (1..=20).collect();
+        history[2].main = (1..=20).collect();
+        history[1].main = (21..=40).collect();
+        history[3].main = (41..=60).collect();
+        let scores = bankers::lift(&history[..4]);
+        assert_eq!(scores, [0; 81]);
+        history[0].main = (41..=60).collect();
+        let scores = bankers::lift(&history[..4]);
+        assert_eq!(
+            (scores[21], scores[1], scores[41], scores[61]),
+            (40, -20, -20, 0)
+        );
     }
 
     #[test]
@@ -296,11 +382,7 @@ mod tests {
         for draws in [&history[..0], &history[..1]] {
             let out = select(draws, set("号码", Field::Main, 80, 5, 6, 2));
             let fixed = &out.order[..2];
-            assert!(
-                fixed
-                    .iter()
-                    .all(|(_, source)| source.starts_with("分段加权"))
-            );
+            assert!(fixed.iter().all(|(_, source)| source.contains("分段加权")));
             if let Some(latest) = draws.last() {
                 assert!(fixed.iter().any(|(n, _)| !latest.main.contains(n)));
             }
@@ -329,6 +411,9 @@ mod tests {
         assert_eq!(out.order[0].0, 2);
         assert!(out.steps.iter().any(|s| s.contains("上期开奖号 01")));
         assert_eq!(out.order[1].0, 21);
+        assert_eq!(out.skipped_banker, Some(1));
+        assert!(out.order[..5].iter().all(|(n, _)| *n != 1));
+        assert_eq!(out.order[..5].iter().filter(|(n, _)| *n <= 20).count(), 2);
         assert!(out.order[1].1.contains("第 21 名"));
         assert!(out.order[2..9].iter().any(|(n, _)| *n <= 20));
     }
@@ -357,5 +442,7 @@ mod tests {
         assert_eq!(bankers::select(&history, 1), Some((vec![1], 240)));
         assert_eq!(bankers::select(&history, 2), Some((vec![1, 2], 240)));
         assert_eq!(bankers::select(&history, 3), None);
+        let selected = select(&history, set("号码", Field::Main, 80, 10, 11, 5));
+        assert_eq!([selected.order[0].0, selected.order[1].0], [1, 2]);
     }
 }

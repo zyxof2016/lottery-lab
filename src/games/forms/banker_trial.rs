@@ -11,6 +11,7 @@ use crate::{
 use std::cmp::Reverse;
 
 const VERSION: &str = "banker-vote-v1";
+const KL8_VERSION: &str = "kl8-progressive-vote-v1";
 const WINDOWS: [usize; 6] = [30, 60, 90, 120, 180, 360];
 const METHODS: [&str; 5] = ["频次", "遗漏", "上期转移", "上期共现", "热度变化"];
 const LONGEST: usize = 360;
@@ -185,13 +186,48 @@ fn zone(
         .iter()
         .map(|d| Sample::from_draw(d, spec.field))
         .collect();
+    let pool: Vec<_> = evidence.picks.iter().map(|p| p.number).collect();
+    if request.game != Game::Kl8 {
+        return vote(index, spec, &history, &pool, None, None, skipped);
+    }
+
+    // Only use the prefix available on EVERY legal ticket at each count.
+    // Neither adding drags nor switching pick widths may change an earlier vote.
+    let mut previous = None;
+    let latest = &request.history.last().unwrap().main;
+    for k in 1..=spec.fixed {
+        let width = (3..=10)
+            .find(|&width| width - crate::games::kl8::minimum_positive_hits(width) >= k)
+            .unwrap();
+        previous = Some(vote(
+            index,
+            ZoneSpec { fixed: k, ..spec },
+            &history,
+            &pool[..=width],
+            Some(latest),
+            previous.as_ref(),
+            skipped,
+        ));
+    }
+    previous.unwrap()
+}
+
+fn vote(
+    index: usize,
+    spec: ZoneSpec,
+    history: &[Sample],
+    pool: &[u8],
+    latest: Option<&[u8]>,
+    prior: Option<&TrialZone>,
+    skipped: Option<u8>,
+) -> TrialZone {
     let max = spec.max as usize;
     let k = spec.fixed;
-    let pool: Vec<_> = evidence.picks.iter().map(|p| p.number).collect();
-    let choose = |rank: &[u8]| {
-        let mut fixed: Vec<u8> = if request.game == Game::Kl8 {
-            let latest = &request.history.last().unwrap().main;
-            kl8_lottery::take_ranked(rank, latest, k, skipped)
+    let choose = |rank: &[u8], locked: &[u8]| {
+        let mut fixed: Vec<u8> = if let Some(latest) = latest {
+            let mut order = locked.to_vec();
+            order.extend(rank.iter().filter(|n| !locked.contains(n)));
+            kl8_lottery::take_ranked(&order, latest, k, skipped)
                 .into_iter()
                 .map(|p| p.0)
                 .collect()
@@ -202,7 +238,7 @@ fn zone(
         fixed.sort_unstable();
         fixed
     };
-    let weight = weights(&history, max, k);
+    let weight = weights(history, max, k);
     let mut models: Vec<_> = METHODS
         .iter()
         .map(|name| TrialModel {
@@ -211,16 +247,19 @@ fn zone(
             rounds: vec![],
         })
         .collect();
-    scores(&history, max, |m, w, values| {
-        let mut order = pool.clone();
+    scores(history, max, |m, w, values| {
+        let mut order = pool.to_vec();
         order.sort_by_key(|&n| Reverse(values[n as usize]));
         models[m].rounds.push(TrialRound {
             window: WINDOWS[w],
             weight: weight[m][w],
-            fixed: choose(&order),
+            fixed: choose(
+                &order,
+                prior.map_or(&[], |z| z.models[m].rounds[w].fixed.as_slice()),
+            ),
         });
     });
-    let ranking = tally(&mut models, &pool);
+    let ranking = tally(&mut models, pool);
     // Always keep the original bankers eligible. They form a feasible subset
     // even under the KL8 repeat cap and the skipped-banker exclusion.
     let eligible: Vec<_> = ranking
@@ -228,9 +267,11 @@ fn zone(
         .filter(|p| p.support >= 2 || pool[..k].contains(&p.number))
         .map(|p| p.number)
         .collect();
+    let locked = prior.map_or_else(Vec::new, |z| z.fixed.clone());
     TrialZone {
         index,
-        fixed: choose(&eligible),
+        fixed: choose(&eligible, &locked),
+        locked,
         models,
         ranking,
     }
@@ -255,7 +296,12 @@ pub(super) fn measure(
         .map(|(index, &spec)| zone(request, index, spec, &evidence[index], skipped))
         .collect();
     (!zones.is_empty()).then(|| BankerTrial {
-        version: VERSION.into(),
+        version: if request.game == Game::Kl8 {
+            KL8_VERSION
+        } else {
+            VERSION
+        }
+        .into(),
         zones,
     })
 }

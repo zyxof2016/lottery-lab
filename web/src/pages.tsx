@@ -11,7 +11,7 @@ import { SsqCoverage } from './ssq-coverage'
 import { ExpandedSelection, PlanEvidence, TicketCheck } from './plan-evidence'
 import {
   Balls, BudgetSelect, dateLabel, Empty, filterSearch, formatDate, frequencies, fullTime, formOptions, FormSelect, GameMark, games, GameTabs,
-  kl8PoolName, money, pad, PanelHeading, PlaySelect, roleLabels, roles, Status, StructureSummary, timeLabel, uniqueCount, useRemote,
+  hasProgressiveBankers, kl8PoolName, money, pad, PanelHeading, PlaySelect, roleLabels, roles, Status, StructureSummary, timeLabel, uniqueCount, useRemote,
 } from './shared'
 import type { BudgetOption, Draw, Game, GameOverview, Overview, Page, Plan, PlanResult, Preview, Role } from './types'
 
@@ -175,11 +175,14 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
     if (plan?.role === item) name = kl8PoolName(plan.version)
     else if (!preview?.frozen) {
       if (item === 'challenger') name = form === 'multiple' ? '分组轮选' : '分区轮选去重'
-      else if (form !== 'multiple') name = '转移评分胆拖'
+      else if (form !== 'multiple') name = '递进选号胆拖'
       else name = overview && overview.drawCount < 100 ? '综合加权' : '多模型轮选'
     }
     return name ? roleLabels[item] + ' · ' + name : roleLabels[item]
   }
+  const bankerOrder = plan && hasProgressiveBankers(plan.version)
+    ? plan.trace.poolEvidence?.[0].picks.filter(pick => pick.banker).map(pick => pad(pick.number, game))
+    : undefined
   const fullPool = plan?.structure?.zones[0].pool.length === 80
   const added = plan?.form === 'single' && plan.role === 'primary' && count > 4 ? plan.tickets.slice(count - 4) : []
   const ticketList = plan && preview && <PlanTicketList key={[preview.issue.issue, plan.version, plan.role, plan.cost, selectedSizes].join('/')} game={game} plan={plan} />
@@ -259,6 +262,10 @@ export function PlanPage({ game, overview, version, search, navigate, notice, on
             choices={preview.ssqChoices} scope={params.get('ssqScope')} apply={update} />}
         {kl8Pool && role !== 'baseline' && <div className="strategy-choice">
           <span>{fullPool ? '本档已选满 80 个号码，主策略和实验策略覆盖相同。'
+            : bankerOrder?.length ? <>
+              <strong className="banker-order">加胆顺序　{bankerOrder.join(' → ')}</strong>
+              {plan.role === 'primary' ? '本期选三至选十' : '本期同玩法'}共用顺序。加胆保留原胆，同玩法只加拖保留原注。新增胆码每注必选，可能排除原中奖组合。
+            </>
             : plan.version.startsWith('kl8-transition-bankers-v2-') ? '单胆允许重号，多胆最多一半来自上期开奖。具体排序见下方推荐理由。'
             : plan.version.startsWith('kl8-lottery-') ? '按 lottery 快8推荐规则选号，使用此前 ' + plan.trace.sampleSize + ' 期开奖。'
               : preview.frozen ? '本期保留冻结时的策略和号码。'

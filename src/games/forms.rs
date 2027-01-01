@@ -416,13 +416,11 @@ fn generate_structured(
                 };
 
                 let mut capped = Vec::new();
-                let mut skipped = None;
                 if paired {
                     let order = if request.role == Role::Primary {
                         let selected = kl8_lottery::select(request.history, spec);
                         capped = selected.capped;
-                        skipped = selected.skipped_banker;
-                        kl8_exclusion = skipped;
+                        kl8_exclusion = selected.skipped_banker;
                         lottery_steps = Some(selected.steps);
                         selected.order
                     } else {
@@ -471,7 +469,7 @@ fn generate_structured(
                 if let Some(rule) = banker_ranking
                     && spec.fixed > 0
                 {
-                    rule.assign(request.history, spec, &mut values, &mut sources, skipped);
+                    rule.assign(request.history, spec, &mut values, &mut sources);
                     reference.splice(..spec.total.min(reference.len()), values.iter().copied());
                 }
                 let mut pool = values.split_off(spec.fixed);
