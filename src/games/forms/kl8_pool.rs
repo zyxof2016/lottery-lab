@@ -72,7 +72,7 @@ pub(super) fn selection_order(role: Role, form: Form, ticket_reason: &str) -> Ve
     if role == Role::Baseline {
         steps.push("在 01 至 80 中按期次种子均匀抽取不同号码。".into());
     } else if form == Form::Multiple {
-        steps.push("沿用单式主策略，按新增覆盖数优先选 12 注参考票，按首次出现顺序取号。同注新号码和未入选号码分别按期次种子排序。".into());
+        steps.push("沿用原单式主策略，按本玩法新增覆盖数优先选 12 注参考票，按首次出现顺序取号。同注新号码和未入选号码分别按期次种子排序。".into());
         steps.push("按本玩法最大复式规格保留候选，每组与一注选号数相同，末组可不足。先取各组第一个号码，再取各组第二个，依次轮选，减少整注复用第一组号码。".into());
     } else {
         steps.push("为同玩法实验策略的全部复式规格留出号码。".into());

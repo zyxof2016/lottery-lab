@@ -337,6 +337,10 @@ fn reference_plan(request: &Request<'_>) -> anyhow::Result<Plan> {
         ..*request
     };
     match reference.game {
+        Game::Kl8 if reference.role == Role::Primary => {
+            reference.validate()?;
+            Ok(super::kl8::generate_reference(&reference))
+        }
         Game::Fc3d | Game::Ssq if reference.role != Role::Baseline => {
             reference.validate()?;
             Ok(if reference.game == Game::Fc3d {

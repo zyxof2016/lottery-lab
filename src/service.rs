@@ -1181,7 +1181,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_freeze_and_replay_match_for_kl8_bankers_and_rotation_multiples() -> anyhow::Result<()>
+    fn preview_freeze_and_replay_match_for_kl8_singles_bankers_and_multiples() -> anyhow::Result<()>
     {
         let lab = lab_fixture()?;
         let game = Game::Kl8;
@@ -1209,6 +1209,22 @@ mod tests {
             .collect::<Vec<_>>();
         let next = lab.calendar.next(history.last().unwrap()).unwrap();
         lab.store()?.ingest(&history, next.freeze_at)?;
+        let single = |play: &str| {
+            lab.preview(
+                game,
+                play,
+                Form::Single,
+                ARCHIVE_TICKETS,
+                Role::Primary,
+                PreviewSizing::Default,
+            )
+        };
+        let nine = single("pick9")?.unwrap();
+        let ten = single("pick10")?.unwrap();
+        assert!(!nine.frozen && !ten.frozen);
+        for (small, large) in nine.plan.tickets.iter().zip(&ten.plan.tickets) {
+            assert!(small.main.iter().all(|n| large.main.contains(n)));
+        }
         let budget = budgets::list(game, "pick10", Form::Dantuo)?.pop().unwrap();
         let preview = || {
             lab.preview(
@@ -1277,6 +1293,14 @@ mod tests {
         let expected = serde_json::to_value(budget.resolve(&request)?.generate(&request)?)?;
         assert_eq!(serde_json::to_value(&live.plan)?, expected);
         lab.freeze_game(game, || next.freeze_at)?;
+        for plan in [&nine.plan, &ten.plan] {
+            let stored = single(&plan.play)?.unwrap();
+            assert!(stored.frozen);
+            assert_eq!(
+                serde_json::to_value(&stored.plan)?,
+                serde_json::to_value(plan)?
+            );
+        }
         let rotation_frozen = rotation_preview()?.unwrap();
         assert!(rotation_frozen.frozen);
         assert_eq!(rotation_frozen.plan.tickets, rotation.plan.tickets);
@@ -1329,6 +1353,25 @@ mod tests {
         };
         lab.store()?
             .ingest(std::slice::from_ref(&draw), next.draw_at)?;
+        for plan in [&nine.plan, &ten.plan] {
+            let single_budget = budgets::list(game, &plan.play, Form::Single)?
+                .pop()
+                .unwrap();
+            let replay = lab
+                .replay(
+                    game,
+                    &next.issue,
+                    &plan.play,
+                    &single_budget,
+                    Role::Primary,
+                    10,
+                )?
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(&replay.plan)?,
+                serde_json::to_value(plan)?
+            );
+        }
         let scope = || ReviewScope::Archived {
             form: Form::Dantuo,
             cost: Some(budget.option.cost),
